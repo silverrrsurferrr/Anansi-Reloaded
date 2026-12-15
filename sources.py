@@ -47,6 +47,9 @@ class KeyHook:
         self.max_rollover = 0
         self._proc = HOOKPROC(self._cb)
         self.interceptor = None    # fn(kid, down) -> macro key name to swallow, or None
+        self.gaming = None         # gaming mode: {"win", "alttab", "altf4"} while on
+        self._blocked = set()      # keys whose press gaming mode swallowed
+        self._passed = set()       # keys it could have blocked but Windows saw go down
         self._thread = None
         self.listeners = []
 
@@ -70,6 +73,8 @@ class KeyHook:
             t.join(1)
         self._thread = None
         self.pressed.clear()
+        self._blocked.clear()
+        self._passed.clear()
 
     def _run(self):
         self._tid = kernel32.GetCurrentThreadId()
@@ -101,6 +106,8 @@ class KeyHook:
                     # A macro key: swallow the keystroke and show it as the macro key itself.
                     self._note(name, down, time.time())
                     return 1
+            if self.blocks(k.vkCode, bool(k.flags & 0x20), down):
+                return 1
             now = time.time()
             if down and kid not in self.pressed:
                 self.pressed[kid] = now
@@ -120,6 +127,37 @@ class KeyHook:
                 self.seq += 1
                 self.events.append((self.seq, kid, False))
         return user32.CallNextHookEx(None, code, wp, lp)
+
+    def forget(self):
+        """Drop what is thought to be down: releases can go unseen (lock screen, hook off)."""
+        self.pressed.clear()
+        self._blocked.clear()
+        self._passed.clear()
+
+    def blocks(self, vk, alt, down):
+        """Gaming mode: swallow the Windows keys, Alt+Tab and Alt+F4. A release always
+        matches its press, so switching the mode mid-press never leaves a key stuck."""
+        if vk not in (9, 91, 92, 115):                  # Tab, Left Win, Right Win, F4
+            return False
+        if not down:
+            if vk in self._passed:
+                self._passed.discard(vk)
+                self._blocked.discard(vk)
+                return False
+            if vk in self._blocked:
+                self._blocked.discard(vk)
+                return True
+            return False
+        g = self.gaming
+        hit = bool(g) and ((vk in (91, 92) and g.get("win")) or
+                           (alt and ((vk == 9 and g.get("alttab")) or (vk == 115 and g.get("altf4")))))
+        if hit and vk not in self._passed:
+            self._blocked.add(vk)
+            return True
+        if vk not in self._blocked:
+            self._passed.add(vk)
+            return False
+        return True                                     # auto-repeat of a swallowed key
 
     def _note(self, kid, down, now):
         """Record a press or release for the live views without counting it as typing."""

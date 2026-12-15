@@ -170,7 +170,7 @@
           <div class="grid">
             <div class="card">
               <div class="row between"><h2>Profiles</h2>
-                <div class="row"><button class="btn sm" id="pimport">Import</button><button class="btn sm" id="pexport">Export current</button><button class="btn sm primary" id="pnew">+ New profile</button></div></div>
+                <div class="row"><button class="btn sm" id="psynapse" title="Anansi profiles exported from Razer Synapse 2">Import from Synapse</button><button class="btn sm" id="pimport">Import</button><button class="btn sm" id="pexport">Export current</button><button class="btn sm primary" id="pnew">+ New profile</button></div></div>
               <p class="hint">Each profile keeps its own effect, settings for every effect, brightness and status-light setup.</p>
               <div class="plist" id="plist"></div>
             </div>
@@ -220,10 +220,16 @@
               <div class="opt"><div class="k">Lights off when PC is locked<small>Turns the keyboard dark on Win + L and back on when you sign in.</small></div><label class="toggle"><input type="checkbox" data-set="off_when_locked"><span class="sw"></span></label></div>
               <div class="opt col"><div class="row between"><div class="k">Lights off when idle</div><span class="v" id="idlev">Never</span></div><input type="range" id="idle" min="0" max="60" step="1"></div>
             </div>
+            <div class="card s6"><h2>Gaming Mode <span class="tag" id="gprof">DEFAULT</span></h2>
+              <div class="opt"><div class="k">Gaming mode<small>Stops keys that pull you out of a game and lights the green gaming LED. Saved with the profile. <span class="kbd">Ctrl</span>+<span class="kbd">Alt</span>+<span class="kbd">Home</span> turns it on or off while global hotkeys are on. It applies to every keyboard on this PC.</small></div><label class="toggle"><input type="checkbox" data-game="on"><span class="sw"></span></label></div>
+              <div class="opt"><div class="k">Block the Windows keys<small>Win + L and other Windows shortcuts stop working too.</small></div><label class="toggle"><input type="checkbox" data-game="win"><span class="sw"></span></label></div>
+              <div class="opt"><div class="k">Block Alt + Tab</div><label class="toggle"><input type="checkbox" data-game="alttab"><span class="sw"></span></label></div>
+              <div class="opt"><div class="k">Block Alt + F4</div><label class="toggle"><input type="checkbox" data-game="altf4"><span class="sw"></span></label></div>
+            </div>
             <div class="card s6"><h2>App</h2>
               <div class="opt"><div class="k">Close to tray<small>Effects keep running from the tray when the window is closed.</small></div><label class="toggle"><input type="checkbox" data-set="close_to_tray"><span class="sw"></span></label></div>
               <div class="opt"><div class="k">Start with Windows<small>Starts quietly in the tray so your lighting is back as soon as you sign in.</small></div><label class="toggle"><input type="checkbox" data-set="start_with_windows"><span class="sw"></span></label></div>
-              <div class="opt"><div class="k">Global hotkeys<small><span class="kbd">Ctrl</span>+<span class="kbd">Alt</span>+<span class="kbd">PgUp</span>/<span class="kbd">PgDn</span> switches profile, <span class="kbd">Ctrl</span>+<span class="kbd">Alt</span>+<span class="kbd">End</span> turns the lights off.</small></div><label class="toggle"><input type="checkbox" data-set="hotkeys"><span class="sw"></span></label></div>
+              <div class="opt"><div class="k">Global hotkeys<small><span class="kbd">Ctrl</span>+<span class="kbd">Alt</span>+<span class="kbd">PgUp</span>/<span class="kbd">PgDn</span> switches profile, <span class="kbd">Ctrl</span>+<span class="kbd">Alt</span>+<span class="kbd">End</span> turns the lights off, <span class="kbd">Ctrl</span>+<span class="kbd">Alt</span>+<span class="kbd">Home</span> toggles gaming mode.</small></div><label class="toggle"><input type="checkbox" data-set="hotkeys"><span class="sw"></span></label></div>
               <div class="opt"><div class="k">Razer Synapse<small id="synstate">Synapse can overwrite lighting while it runs.</small></div><button class="btn sm" id="killsyn">Close Synapse</button></div>
               <div class="opt"><div class="k">Quit completely<small>Stops all effects and hands the keyboard back to its onboard lighting.</small></div><button class="btn sm danger" id="quit">Quit</button></div>
             </div>

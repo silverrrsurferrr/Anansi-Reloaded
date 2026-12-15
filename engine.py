@@ -315,6 +315,7 @@ class Engine:
         self.gamma = True
         self.fps = 60
         self.indicators = {"macro": "off", "game": "off"}
+        self.gaming = False           # gaming mode lights the green LED, as Synapse did
         self.onboard = {"mode": "static", "color": RAZER, "brightness": 100}
         self.paused_reason = None
         self.override = None          # (rgb, until, style) e.g. a "find my keyboard" flash
@@ -946,7 +947,8 @@ class Engine:
                     self._sent = out
             lit = max(out) > 60
             for name, led in (("macro", A.LED_MACRO), ("game", A.LED_GAME)):
-                on = False if self.paused_reason else self.render_indicator(self.indicators.get(name, "off"), t, lit, name)
+                on = False if self.paused_reason else (name == "game" and self.gaming) or \
+                    self.render_indicator(self.indicators.get(name, "off"), t, lit, name)
                 self.led_state[name] = on
                 if self._sent_led.get(name) != on:
                     self.dev.set_led(on, led, A.NOSTORE)

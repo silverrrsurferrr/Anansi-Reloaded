@@ -5,13 +5,31 @@ const MAC = (() => {
   const kname = k => (k[0] === 'T' ? 'Thumb key ' : 'Macro key ') + k;
   const TYPES = [
     ['none', 'Default', 'Works as it always has'], ['keys', 'Shortcut', 'A key or key combination'],
-    ['macro', 'Macro', 'A recorded sequence'], ['text', 'Text', 'Types a phrase'],
+    ['macro', 'Macro', 'A recorded sequence'], ['mouse', 'Mouse', 'Click or scroll'], ['text', 'Text', 'Types a phrase'],
     ['media', 'Media', 'Play, skip, volume'], ['launch', 'Launch', 'An app, file or website'],
     ['profile', 'Profile', 'Switch lighting profile'], ['lights', 'Lighting', 'Effects and brightness'],
     ['disable', 'Disable', 'Does nothing'],
   ];
   const MEDIA = [['play', 'Play / Pause'], ['next', 'Next track'], ['prev', 'Previous track'], ['stop', 'Stop'],
     ['volup', 'Volume up'], ['voldown', 'Volume down'], ['mute', 'Mute']];
+  const MOUSE = [['left', 'Left click'], ['right', 'Right click'], ['middle', 'Middle click'], ['double', 'Double click'],
+    ['back', 'Back (button 4)'], ['forward', 'Forward (button 5)'], ['wheelup', 'Scroll up'], ['wheeldown', 'Scroll down'],
+    ['wheelleft', 'Scroll left'], ['wheelright', 'Scroll right']];
+  const BTN = {left: 'Left button', right: 'Right button', middle: 'Middle button', back: 'Button 4', forward: 'Button 5'};
+  const MBUTTON = ['left', 'middle', 'right', 'back', 'forward'];       // by MouseEvent.button
+  const mouseName = w => MOUSE.find(m => m[0] === w)[1];
+  const stepName = s => s.wait ? `Pause ${s.ms}ms` : s.mouse ? BTN[s.mouse] || mouseName(s.mouse) : vkName(s.vk, s.ext);
+  const isPress = s => !s.wait && !(s.mouse && !BTN[s.mouse]);          // has a matching release
+  const sameInput = (a, b) => isPress(a) && isPress(b) && a.vk === b.vk && a.mouse === b.mouse && !!a.ext === !!b.ext;
+  const pressCount = steps => { const n = steps.filter(s => !s.up && !s.wait).length; return n === 1 ? '1 press' : `${n} presses`; };
+  // the other half of a press or release, or -1
+  function partner(steps, i) {
+    const s = steps[i];
+    if (!isPress(s)) return -1;
+    for (let j = i + (s.up ? -1 : 1); j >= 0 && j < steps.length; j += s.up ? -1 : 1)
+      if (sameInput(steps[j], s) && steps[j].up !== s.up) return j;
+    return -1;
+  }
   const LIGHTS = [['toggle', 'Lights on / off'], ['next_effect', 'Next effect'], ['prev_effect', 'Previous effect'],
     ['bright_up', 'Brighter'], ['bright_down', 'Dimmer']];
   // e.code values that sit on the extended scan-code page (so the right key is replayed)
@@ -46,15 +64,22 @@ const MAC = (() => {
   const isTap = code => !!code && parts(code).every(p => MODS.has(p.vk));
   const combo = keys => keys.map(k => vkName(k.vk, k.ext)).join(' + ');
 
-  let st = null, sel = 'M1', kb = null, home = null, learnT = 0, lastLearned = 0, lastFired = 0, saveT = null;
+  let st = null, sel = 'M1', kb = null, home = null, learnT = 0, lastLearned = 0, lastFired = 0;
+  const saveT = {};          // per key, so switching keys can't drop or misdirect a save
   let rec = null;            // macro recording in progress
+  let grab = null;           // cancels a pending "press a key" for the step editor
+  let stepSel = -1;          // selected macro step
   const draft = {};          // per key: unsaved editor state per type
 
-  function summary(a) {
+  function summary(a, key = sel) {
     if (!a) return 'Default key';
+    // a key that only sends modifiers holds nothing unless takeover is on
+    if (a.hold !== undefined || a.takeover)
+      a = {...a, hold: st && isTap(st.learned[key]) ? !!a.takeover : a.hold};
     switch (a.type) {
       case 'keys': return (a.hold ? 'Hold ' : '') + combo(a.keys);
-      case 'macro': return `Macro · ${a.steps.filter(s => !s.up).length} keys · ` +
+      case 'mouse': return (a.hold ? 'Hold ' : '') + mouseName(a.what);
+      case 'macro': return `Macro · ${pressCount(a.steps)} · ` +
         ({once: a.count > 1 ? `×${a.count}` : 'once', held: 'while held', toggle: 'toggle'})[a.repeat];
       case 'text': return '“' + (a.text.length > 22 ? a.text.slice(0, 22) + '…' : a.text) + '”';
       case 'media': return MEDIA.find(m => m[0] === a.what)[1];
@@ -101,12 +126,19 @@ const MAC = (() => {
 
   function pick(id) {
     if (rec) stopRecording();
+    if (grab) grab();
+    if (id !== sel) stepSel = -1;
     sel = id;
     draw();
   }
 
   function draw() {
     if (!st) return;
+    drawList();
+    drawEditor();
+  }
+
+  function drawList() {
     $('#macprof').textContent = st.profile.toUpperCase();
     for (const k of KEYS) {
       kb.mark(k, 'sel', k === sel);
@@ -117,12 +149,11 @@ const MAC = (() => {
       const learned = st.learned[k], a = st.binds[k];
       return `<div class="mrow ${k === sel ? 'on' : ''}" data-k="${k}">
         <div class="mkey ${a ? 'bound' : ''}">${k}</div>
-        <div class="mtxt"><b>${esc(summary(a))}</b><small>${learned ? 'Sends ' + esc(codeName(learned)) : 'Not set up yet'}</small></div>
+        <div class="mtxt"><b>${esc(summary(a, k))}</b><small>${learned ? 'Sends ' + esc(codeName(learned)) : 'Not set up yet'}</small></div>
         <i class="mdot ${!learned ? 'off' : a ? 'on' : ''}"></i></div>`;
     };
     $('#mlist').innerHTML = '<div class="mgrp">MACRO KEYS</div>' + MKEYS.map(row).join('') + '<div class="mgrp">THUMB KEYS</div>' + TKEYS.map(row).join('');
     $$('#mlist .mrow').forEach(r => r.onclick = () => pick(r.dataset.k));
-    drawEditor();
     refreshBadge();
   }
 
@@ -152,7 +183,9 @@ const MAC = (() => {
     const nm = esc(codeName(learned)), tap = isTap(learned), multi = learned.includes('+');
     const id = !multi && KB.idOf(learned), clash = tap || multi || (id && !/^[MT]\d$/.test(id));
     const why = tap
-      ? `That's the same signal as your real <b>${nm}</b>, so ${sel} runs its action when it's <b>tapped</b>: pressed and let go quickly, with no other key or click. A quick tap of your real ${nm} on its own does the same; holding it, or using it in shortcuts like Ctrl + C, works as normal.`
+      ? `That's the same signal as your real <b>${nm}</b>, so ${sel} runs its action when it's <b>tapped</b>: pressed and let go quickly, with no other key or click. A quick tap of your real ${nm} on its own does the same. ${st.binds[sel] && st.binds[sel].takeover
+        ? `Because <b>Hold</b> is on, holding your real ${nm} on its own does it too.`
+        : 'Holding it, or using it in shortcuts like Ctrl + C, works as normal.'}`
       : `That's the same signal as your real <b>${nm}</b>${multi ? '' : ' key'}, so while ${sel} has an action, pressing ${multi ? 'that combination' : 'that key'} runs it too. The keyboard stores it this way (Razer Synapse can change it), and software can't tell the two apart. Keep these in a game profile so ${nm} works normally everywhere else.`;
     box.innerHTML = `<div class="learn done"><div class="lico ok">✓</div>
       <div><b>${sel} sends <span class="kcap">${nm}</span></b><small>${clash ? why
@@ -181,11 +214,14 @@ const MAC = (() => {
     $('#atypes').innerHTML = TYPES.map(([t, n, d]) => `<button class="atype ${t === type ? 'on' : ''}" data-t="${t}"><b>${n}</b><small>${d}</small></button>`).join('');
     $$('#atypes .atype').forEach(b => b.onclick = () => {
       if (rec) stopRecording();
+      if (grab) grab();
+      stepSel = -1;
       const t = b.dataset.t;
       draft[sel] = {type: t};
       if (t === 'none' || t === 'disable') save({type: t === 'disable' ? 'disable' : 'none'});
       else if (t === 'media') save({type: 'media', what: 'play'});
       else if (t === 'lights') save({type: 'lights', what: 'toggle'});
+      else if (t === 'mouse') save({type: 'mouse', what: 'left'});
       else if (t === 'profile') save({type: 'profile', what: 'next'});
       drawEditor();
     });
@@ -193,19 +229,25 @@ const MAC = (() => {
     $('#mactsec').classList.toggle('dim', !st.learned[sel]);
     const cur = a && a.type === type ? a : null, ed = $('#aedit');
     ed.innerHTML = '';
-    ({none: edNone, keys: edKeys, macro: edMacro, text: edText, media: edMedia, launch: edLaunch,
+    if (grab) grab();
+    ({none: edNone, keys: edKeys, macro: edMacro, mouse: edMouse, text: edText, media: edMedia, launch: edLaunch,
       profile: edProfile, lights: edLights, disable: edDisable})[type](ed, cur);
   }
 
   function save(action, quiet) {
-    clearTimeout(saveT);
-    saveT = setTimeout(async () => {
-      const r = await api.set_macro(sel, action);
-      st.binds[sel] = r || undefined;
-      if (!r) delete st.binds[sel];
-      $('#msub').textContent = summary(st.binds[sel]);
+    const key = sel;
+    clearTimeout(saveT[key]);
+    saveT[key] = setTimeout(async () => {
+      const r = await api.set_macro(key, action);
+      if (r) st.binds[key] = r; else delete st.binds[key];
+      // a quiet save comes from an editor that is still being used: leave it as it is
+      if (quiet) {
+        drawList();
+        if (key === sel) { $('#msub').textContent = summary(st.binds[key]); $('#mtest').disabled = !st.binds[key]; }
+        return;
+      }
       draw();
-      if (!quiet) toast(r ? `${sel}: ${summary(r)}` : `${sel} works as a normal key again`, 'ok', 1500);
+      toast(r ? `${key}: ${summary(r, key)}` : `${key} works as a normal key again`, 'ok', 1500);
     }, 250);
   }
 
@@ -217,6 +259,28 @@ const MAC = (() => {
     return `<div class="achips">${list.map(([v, n]) => `<button class="chip ${v === cur ? 'on' : ''}" data-v="${esc(v)}">${esc(n)}</button>`).join('')}</div>`;
   }
   function bindChips(ed, fn) { ed.querySelectorAll('.achips .chip').forEach(c => c.onclick = () => { ed.querySelectorAll('.achips .chip').forEach(x => x.classList.toggle('on', x === c)); fn(c.dataset.v); }); }
+
+  // for keys that only send modifiers: holding is opt-in, because it takes over the real ones
+  function takeoverRow(on) {
+    const nm = esc(codeName(st.learned[sel] || ''));
+    return `<div class="opt flat"><div class="k">Hold while ${sel} is held<small>Off: ${sel} runs on a tap, and holding it is still ${nm}. On: after a quarter of a second ${sel} holds your action instead. <b>Your real ${nm} then does the same when held on its own</b>, so use this only in a game profile.</small></div>
+      <label class="toggle"><input type="checkbox" id="atake" ${on ? 'checked' : ''}><span class="sw"></span></label></div>`;
+  }
+
+  function edMouse(ed, a) {
+    let what = a ? a.what : 'left', hold = a ? !!a.hold : false, take = a ? !!a.takeover : false;
+    const tapKey = isTap(st.learned[sel]);
+    ed.innerHTML = chips(MOUSE, what) +
+      `<div class="opt flat" id="mholdw"><div class="k">Hold while ${sel} is held<small>The button stays down for as long as you hold ${sel}.</small></div>
+      <label class="toggle"><input type="checkbox" id="mhold" ${hold ? 'checked' : ''}><span class="sw"></span></label></div>` +
+      `<div id="mtakew">${tapKey ? takeoverRow(take) : ''}</div>`;
+    const showHold = () => { $('#mholdw').hidden = !BTN[what] || tapKey; $('#mtakew').hidden = !BTN[what]; };
+    const put = () => save({type: 'mouse', what, hold, takeover: take});
+    bindChips(ed, v => { what = v; showHold(); put(); });
+    $('#mhold').onchange = e => { hold = e.target.checked; put(); };
+    if (tapKey) $('#atake').onchange = e => { take = e.target.checked; put(); };
+    showHold();
+  }
 
   function edMedia(ed, a) { ed.innerHTML = chips(MEDIA, a ? a.what : 'play'); bindChips(ed, v => save({type: 'media', what: v})); }
   function edLights(ed, a) { ed.innerHTML = chips(LIGHTS, a ? a.what : 'toggle'); bindChips(ed, v => save({type: 'lights', what: v})); }
@@ -243,10 +307,14 @@ const MAC = (() => {
   const keyOf = e => ({vk: e.keyCode, ext: EXT.has(e.code)});
 
   function edKeys(ed, a) {
-    let keys = a ? a.keys.slice() : [], hold = a ? !!a.hold : false;
+    let keys = a ? a.keys.slice() : [], hold = a ? !!a.hold : false, take = a ? !!a.takeover : false;
+    const tapKey = isTap(st.learned[sel]);
     ed.innerHTML = `<div class="capture" tabindex="0" id="acap"><span id="acapt">${keys.length ? esc(combo(keys)) : 'Click here, then press the keys'}</span><small id="acaps"></small></div>
       <div class="opt flat" ${isTap(st.learned[sel]) ? 'hidden' : ''}><div class="k">Hold while ${sel} is held<small>The key stays down for as long as you hold ${sel}. Best for games (move, sprint, push-to-talk).</small></div>
-      <label class="toggle"><input type="checkbox" id="ahold" ${hold ? 'checked' : ''}><span class="sw"></span></label></div>`;
+      <label class="toggle"><input type="checkbox" id="ahold" ${hold ? 'checked' : ''}><span class="sw"></span></label></div>` +
+      (tapKey ? takeoverRow(take) : '');
+    const put = () => save({type: 'keys', keys, hold, takeover: take});
+    if (tapKey) $('#atake').onchange = e => { take = e.target.checked; if (keys.length) put(); };
     const cap = $('#acap');
     let down = [], live = new Set();
     cap.onfocus = () => { $('#acaps').textContent = 'Listening… press a key or combination'; cap.classList.add('live'); };
@@ -267,20 +335,31 @@ const MAC = (() => {
         // modifiers first, then the rest in the order pressed
         keys = [...down.filter(k => MODS.has(k.vk)), ...down.filter(k => !MODS.has(k.vk))].slice(0, 6);
         $('#acapt').textContent = combo(keys);
-        save({type: 'keys', keys, hold});
+        put();
         cap.blur();
       }
     };
-    $('#ahold').onchange = e => { hold = e.target.checked; if (keys.length) save({type: 'keys', keys, hold}); };
+    $('#ahold').onchange = e => { hold = e.target.checked; if (keys.length) put(); };
   }
 
   function edMacro(ed, a) {
     const m = a ? JSON.parse(JSON.stringify(a)) : {type: 'macro', steps: [], repeat: 'once', count: 1, timing: 'recorded', delay: 30};
     if (m.repeat === 'held' && isTap(st.learned[sel])) m.repeat = 'once';
     ed.innerHTML = `<div class="recbar"><button class="btn sm rec" id="arec"><i></i><span>Record</span></button>
-        <span class="recinfo" id="arecinfo">${m.steps.length ? `${m.steps.filter(s => !s.up).length} key presses` : 'Press Record, type the sequence, press Stop'}</span>
+        <span class="recinfo" id="arecinfo">${m.steps.length ? `${pressCount(m.steps)}` : 'Press Record, type the sequence, press Stop'}</span>
         <button class="btn sm ghost" id="aclear" ${m.steps.length ? '' : 'disabled'}>Clear</button></div>
       <div class="msteps" id="asteps"></div>
+      <div class="medit">
+        <div class="mrowx" id="aselbar" hidden><b id="aselname"></b>
+          <button class="btn sm ghost" id="aleft">◀ Earlier</button><button class="btn sm ghost" id="aright">Later ▶</button>
+          <button class="btn sm ghost" id="arekey">Change key</button>
+          <label class="mdelay" id="adelbefw"><span id="adelbefl">Delay before (ms)</span><input class="num" id="adelbef" type="number" min="0" max="10000"></label>
+          <button class="btn sm ghost danger" id="adel">Delete</button></div>
+        <div class="mrowx"><span class="mlbl">INSERT</span>
+          <select class="selbox" id="ainswhat"><option value="key">Key press</option>${MOUSE.filter(x => x[0] !== 'double').map(([v, n]) => `<option value="${v}">${n}</option>`).join('')}<option value="wait">Pause</option></select>
+          <select class="selbox" id="ainswhere"><option value="after">after selected</option><option value="before">before selected</option></select>
+          <button class="btn sm" id="ains">Insert</button></div>
+      </div>
       <div class="mopts">
         <div><div class="mlbl">REPEAT</div><div class="seg sm" id="arep"><div class="thumb"></div>
           <button data-v="once">Once</button><button data-v="held" ${isTap(st.learned[sel]) ? 'hidden' : ''}>While held</button><button data-v="toggle">Toggle on/off</button></div></div>
@@ -292,8 +371,81 @@ const MAC = (() => {
     const commit = () => { if (m.steps.length) save(m, true); };
     const steps = () => {
       const el = $('#asteps');
-      el.innerHTML = m.steps.length ? m.steps.map((s, i) => `${i && m.timing !== 'none' ? `<span class="mgap">${m.timing === 'fixed' ? m.delay : s.ms}ms</span>` : ''}<span class="mstep ${s.up ? 'up' : 'dn'}">${s.up ? '↑' : '↓'} ${esc(vkName(s.vk, s.ext))}</span>`).join('')
-        : '<span class="empty">No steps yet</span>';
+      if (stepSel >= m.steps.length) stepSel = -1;
+      el.innerHTML = m.steps.length ? m.steps.map((s, i) => {
+        const gap = i && m.timing !== 'none' && !s.wait ? `<span class="mgap">${m.timing === 'fixed' ? m.delay : s.ms}ms</span>` : '';
+        const mark = s.wait || (s.mouse && !BTN[s.mouse]) ? '' : s.up ? '↑ ' : '↓ ';
+        return `${gap}<span class="mstep ${s.up ? 'up' : 'dn'} ${i === stepSel ? 'sel' : ''}" data-i="${i}">${mark}${esc(stepName(s))}</span>`;
+      }).join('') : '<span class="empty">No steps yet. Press Record, or insert steps below.</span>';
+      const s = m.steps[stepSel];
+      $('#aselbar').hidden = !s;
+      if (s) {
+        $('#aselname').textContent = `Step ${stepSel + 1}: ${s.wait ? 'Pause' : stepName(s)}${s.wait || (s.mouse && !BTN[s.mouse]) ? '' : s.up ? ' up' : ' down'}`;
+        $('#aleft').disabled = stepSel === 0;
+        $('#aright').disabled = stepSel === m.steps.length - 1;
+        $('#arekey').hidden = s.wait || !!s.mouse;
+        $('#adelbefw').hidden = !(s.wait || m.timing === 'recorded');
+        $('#adelbefl').textContent = s.wait ? 'Length (ms)' : 'Delay before (ms)';
+        $('#adelbef').value = s.ms;
+      }
+    };
+    const changed = () => {
+      $('#aclear').disabled = !m.steps.length;
+      $('#arecinfo').textContent = m.steps.length ? `${pressCount(m.steps)}` : 'Press Record, type the sequence, press Stop';
+      steps();
+      if (m.steps.length) return save(m, true);
+      save({type: 'none'}, true); draft[sel] = {type: 'macro'};
+    };
+    const nextKey = fn => {
+      if (grab) grab();
+      const done = () => { window.removeEventListener('keydown', down, true); window.removeEventListener('keyup', swallow, true); grab = null; };
+      const swallow = e => { e.preventDefault(); e.stopPropagation(); };
+      const down = e => { swallow(e); if (e.repeat) return; const k = keyOf(e); done(); fn(k); };
+      window.addEventListener('keydown', down, true);
+      window.addEventListener('keyup', swallow, true);
+      grab = () => { done(); $('#arecinfo').textContent = ''; };
+      $('#arecinfo').textContent = 'Press the key now…';
+    };
+    const insert = items => {
+      const at = stepSel < 0 ? m.steps.length : $('#ainswhere').value === 'before' ? stepSel : stepSel + 1;
+      if (m.steps.length + items.length > 400) return toast('A macro holds up to 400 steps', 'err');
+      m.steps.splice(at, 0, ...items);
+      stepSel = at + items.length - 1;
+      changed();
+    };
+    $('#ains').onclick = () => {
+      if (rec) stopRecording();
+      const what = $('#ainswhat').value;
+      if (what === 'key') nextKey(k => insert([{...k, up: false, ms: 30}, {...k, up: true, ms: 30}]));
+      else if (what === 'wait') insert([{wait: true, ms: 100}]);
+      else if (BTN[what]) insert([{mouse: what, up: false, ms: 30}, {mouse: what, up: true, ms: 30}]);
+      else insert([{mouse: what, up: false, ms: 30}]);
+    };
+    const move = d => {
+      const j = stepSel + d;
+      if (j < 0 || j >= m.steps.length) return;
+      [m.steps[stepSel], m.steps[j]] = [m.steps[j], m.steps[stepSel]];
+      stepSel = j; changed();
+    };
+    $('#aleft').onclick = () => move(-1);
+    $('#aright').onclick = () => move(1);
+    $('#adel').onclick = () => {
+      const other = partner(m.steps, stepSel);
+      const gone = [stepSel, other].filter(i => i >= 0).sort((a, b) => b - a);
+      gone.forEach(i => m.steps.splice(i, 1));
+      stepSel = Math.min(gone[gone.length - 1], m.steps.length - 1);
+      changed();
+    };
+    $('#arekey').onclick = () => nextKey(k => {
+      const other = partner(m.steps, stepSel);
+      for (const i of [stepSel, other]) if (i >= 0) Object.assign(m.steps[i], k);
+      changed();
+    });
+    $('#adelbef').onchange = e => { m.steps[stepSel].ms = Math.max(0, Math.min(10000, +e.target.value || 0)); changed(); };
+    $('#asteps').onclick = e => {
+      const c = e.target.closest('.mstep');
+      if (rec || !c) return;
+      stepSel = +c.dataset.i; steps();
     };
     const opts = () => {
       $$('#arep button').forEach(b => b.classList.toggle('on', b.dataset.v === m.repeat));
@@ -307,32 +459,48 @@ const MAC = (() => {
     $('#acount').onchange = e => { m.count = Math.max(1, Math.min(99, +e.target.value || 1)); e.target.value = m.count; commit(); };
     $('#atiming').onchange = e => { m.timing = e.target.value; opts(); commit(); };
     $('#adelay').onchange = e => { m.delay = Math.max(0, Math.min(10000, +e.target.value || 0)); e.target.value = m.delay; opts(); commit(); };
-    $('#aclear').onclick = () => { m.steps = []; save({type: 'none'}, true); draft[sel] = {type: 'macro'}; opts(); $('#aclear').disabled = true; $('#arecinfo').textContent = 'Press Record, type the sequence, press Stop'; };
-    $('#arec').onclick = () => rec ? stopRecording() : startRecording(m, () => {
+    $('#aclear').onclick = () => { m.steps = []; stepSel = -1; changed(); };
+    $('#arec').onclick = () => rec ? stopRecording() : (stepSel = -1, startRecording(m, () => {
       opts(); $('#aclear').disabled = !m.steps.length;
-      $('#arecinfo').textContent = m.steps.length ? `${m.steps.filter(s => !s.up).length} key presses` : 'Nothing recorded';
+      $('#arecinfo').textContent = m.steps.length ? `${pressCount(m.steps)}` : 'Nothing recorded';
       commit();
       if (m.steps.length) toast(`${sel}: macro saved`, 'ok', 1500);
-    });
+    }));
     requestAnimationFrame(opts);
   }
 
   function startRecording(m, done) {
-    const btn = $('#arec');
+    if (grab) grab();
+    const btn = $('#arec'), pad = $('#asteps'), buttons = new Set();
+    $('#aselbar').hidden = true;
     m.steps = [];
     let last = 0;
     const held = new Set();
+    const add = step => {
+      const now = performance.now();
+      m.steps.push({...step, ms: m.steps.length ? Math.min(10000, Math.round(now - last)) : 0});
+      last = now;
+      $('#arecinfo').textContent = `Recording… ${pressCount(m.steps)}`;
+      if (m.steps.length >= 400) stopRecording();
+    };
+    // mouse buttons and the wheel are recorded while the pointer is over the step list
+    const onDown = e => { e.preventDefault(); const b = MBUTTON[e.button]; if (b) { buttons.add(b); add({mouse: b, up: false}); } };
+    const onUp = e => { const b = MBUTTON[e.button]; if (buttons.has(b)) { e.preventDefault(); buttons.delete(b); add({mouse: b, up: true}); } };
+    const onWheel = e => { e.preventDefault(); add({mouse: e.deltaY < 0 ? 'wheelup' : e.deltaY > 0 ? 'wheeldown' : e.deltaX < 0 ? 'wheelleft' : 'wheelright', up: false}); };
+    const onMenu = e => e.preventDefault();
+    pad.classList.add('recording');
+    pad.innerHTML = '<span class="empty">Type now. To record mouse clicks or scrolling, do them inside this box.</span>';
+    pad.addEventListener('mousedown', onDown);
+    window.addEventListener('mouseup', onUp, true);
+    pad.addEventListener('wheel', onWheel, {passive: false});
+    pad.addEventListener('contextmenu', onMenu);
     const onKey = e => {
       if (e.repeat) { e.preventDefault(); return; }
       e.preventDefault(); e.stopPropagation();
       const up = e.type === 'keyup', k = keyOf(e);
       if (up && !held.has(k.vk)) return;           // a key that was already down when recording started
       up ? held.delete(k.vk) : held.add(k.vk);
-      const now = performance.now();
-      m.steps.push({...k, up, ms: m.steps.length ? Math.min(10000, Math.round(now - last)) : 0});
-      last = now;
-      $('#arecinfo').textContent = `Recording… ${m.steps.filter(s => !s.up).length} key presses`;
-      if (m.steps.length >= 400) stopRecording();
+      add({...k, up});
     };
     window.addEventListener('keydown', onKey, true);
     window.addEventListener('keyup', onKey, true);
@@ -341,8 +509,14 @@ const MAC = (() => {
     rec = {stop() {
       window.removeEventListener('keydown', onKey, true);
       window.removeEventListener('keyup', onKey, true);
+      pad.removeEventListener('mousedown', onDown);
+      window.removeEventListener('mouseup', onUp, true);
+      pad.removeEventListener('wheel', onWheel);
+      pad.removeEventListener('contextmenu', onMenu);
+      pad.classList.remove('recording');
       // release anything still held at the end, so the macro never leaves a key down
       for (const vk of held) m.steps.push({vk, ext: false, up: true, ms: 0});
+      for (const b of buttons) m.steps.push({mouse: b, up: true, ms: 0});
       btn.classList.remove('on'); btn.querySelector('span').textContent = 'Record';
       done();
     }};

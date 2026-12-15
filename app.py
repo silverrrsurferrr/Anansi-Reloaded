@@ -45,7 +45,7 @@ def run_ui():
 
     link = Link()
     REMOTE = ["get_state", "device_info", "frame", "heat", "reset_heat", "wants", "set_effect", "set_params",
-              "set_brightness", "set_indicator", "set_custom_colors", "save_onboard", "identify", "raw_command", "open_updater", "macro_state", "learn_macro_key", "cancel_learn",
+              "set_brightness", "set_indicator", "set_gaming", "set_custom_colors", "save_onboard", "identify", "raw_command", "open_updater", "macro_state", "learn_macro_key", "cancel_learn",
               "forget_macro_key", "set_macro", "test_macro", "stop_macros",
               "update_state", "check_update", "install_update", "open_release",
               "read_onboard", "select_profile", "new_profile", "rename_profile", "delete_profile", "set_apps",
@@ -76,6 +76,10 @@ def run_ui():
         def import_profile(self):
             r = self._window.create_file_dialog(webview.FileDialog.OPEN, file_types=("Anansi profile (*.json)",))
             return link.call("import_profile_from", r[0]) if r else None
+
+        def import_synapse(self):
+            r = self._window.create_file_dialog(webview.FileDialog.OPEN, file_types=("Razer Synapse 2 export (*.RazerSynapse)",))
+            return link.call("import_synapse_from", r[0]) if r else None
 
         # ---- window
         def win_min(self):

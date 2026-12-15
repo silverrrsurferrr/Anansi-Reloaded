@@ -369,3 +369,14 @@ nav button .navbadge.show{display:inline-block}
 .upprog{height:6px;border-radius:3px;background:#1b1f25;overflow:hidden;margin:4px 0 10px}
 .upprog i{display:block;height:100%;width:0;background:linear-gradient(90deg,var(--accent),#2fd889);transition:width .3s}
 .banner #bup{margin-left:auto}
+
+/* macro step editor */
+.msteps .mstep{cursor:pointer}
+.msteps .mstep.sel{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent) inset}
+.msteps.recording{border-color:var(--accent);min-height:74px;cursor:crosshair}
+.medit{display:flex;flex-direction:column;gap:8px;margin-bottom:14px}
+.mrowx{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+.mrowx[hidden],.mdelay[hidden],#mholdw[hidden]{display:none}
+.mrowx .selbox{min-width:0}
+.mdelay{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--muted)}
+.mdelay .num{width:84px}

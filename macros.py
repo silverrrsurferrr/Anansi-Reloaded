@@ -35,6 +35,7 @@ MOD_VK = {160, 161, 162, 163, 164, 165, 91, 92}
 MASK_VK = {164, 165, 91, 92}       # Alt and Win open menus when tapped alone
 VK_MASK = 0xE8                     # unassigned key, sent to stop that happening
 TAP_MAX = 0.6                      # seconds: a modifier-only trigger must be a quick tap
+HOLD_AFTER = 0.25                  # seconds alone before a "takeover" trigger is held down
 
 
 def parse_code(code):
@@ -50,12 +51,29 @@ def parse_code(code):
     return frozenset(mods), key
 
 
-def _mouse_clicked():
-    """True if a mouse button was pressed since the last call (Ctrl+click is not a tap)."""
-    return any(user32.GetAsyncKeyState(vk) & 0x8001 for vk in (1, 2, 4, 5, 6))
+def same_as_trigger(action, code):
+    """True if a shortcut would only send what the key already sends."""
+    if not action or action.get("type") != "keys":
+        return False
+
+    def norm(vk, ext):
+        return (vk, False if vk in MOD_VK else bool(ext))
+    sent = {norm(int(p.split(":")[0]), p.endswith(":1")) for p in code.split("+") if p}
+    return {norm(k["vk"], k["ext"]) for k in action["keys"]} == sent
+
+
+def _mouse_clicked(mask=0x8001):
+    """True if a mouse button was pressed since the last call (Ctrl+click is not a tap),
+    or, unless mask says otherwise, is down now."""
+    return any(user32.GetAsyncKeyState(vk) & mask for vk in (1, 2, 4, 5, 6))
 INPUT_KEYBOARD = 1
 KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, KEYEVENTF_SCANCODE = 0x1, 0x2, 0x4, 0x8
 MEDIA = {"play": 0xB3, "next": 0xB0, "prev": 0xB1, "stop": 0xB2, "volup": 0xAF, "voldown": 0xAE, "mute": 0xAD}
+# mouse buttons: name -> (down flag, up flag, which X button); wheel: name -> (flag, amount)
+BUTTONS = {"left": (0x0002, 0x0004, 0), "right": (0x0008, 0x0010, 0), "middle": (0x0020, 0x0040, 0),
+           "back": (0x0080, 0x0100, 1), "forward": (0x0080, 0x0100, 2)}
+WHEEL = {"wheelup": (0x0800, 120), "wheeldown": (0x0800, -120),
+         "wheelleft": (0x1000, -120), "wheelright": (0x1000, 120)}
 # keys that only exist as virtual keys (no scan code that games understand)
 VK_ONLY = set(MEDIA.values()) | set(range(0xA6, 0xB8))
 # keys that sit on the extended (E0) scan-code page: navigation block, arrows, right-hand
@@ -102,11 +120,23 @@ def _key_input(vk, up=False, ext=False):
     return i
 
 
+def _mouse_input(name, up):
+    i = INPUT(type=0)                          # INPUT_MOUSE
+    if name in WHEEL:
+        flag, amount = WHEEL[name]
+        i.u.mi = MOUSEINPUT(0, 0, amount & 0xFFFFFFFF, flag, 0, SELF_TAG)
+    else:
+        down_flag, up_flag, data = BUTTONS[name]
+        i.u.mi = MOUSEINPUT(0, 0, data, up_flag if up else down_flag, 0, SELF_TAG)
+    return i
+
+
 def send_keys(events):
-    """events: [(vk, up, ext)]. Sent in one batch so nothing can slip in between."""
+    """events: [(vk or mouse name, up, ext)]. Sent in one batch so nothing can slip in between."""
     if not events:
         return
-    arr = (INPUT * len(events))(*[_key_input(vk, up, ext) for vk, up, ext in events])
+    arr = (INPUT * len(events))(*[_mouse_input(c, up) if isinstance(c, str) else _key_input(c, up, ext)
+                                  for c, up, ext in events])
     user32.SendInput(len(events), arr, ctypes.sizeof(INPUT))
 
 
@@ -130,6 +160,11 @@ def type_text(text):
 
 
 # ------------------------------------------------------------------ actions
+def _takeover(a):
+    """Set only by the person: hold a modifier-only key's action while the key is held."""
+    return {"takeover": True} if a.get("takeover") else {}
+
+
 def clean_action(a):
     """Validate an action from the UI; returns a safe copy or None for 'do nothing'."""
     if not isinstance(a, dict):
@@ -142,14 +177,29 @@ def clean_action(a):
         return {"type": "disable"}
     if t == "keys":
         keys = [key(k) for k in a.get("keys", [])][:6]
-        return {"type": "keys", "keys": keys, "hold": bool(a.get("hold"))} if keys else None
+        return {"type": "keys", "keys": keys, "hold": bool(a.get("hold")), **_takeover(a)} if keys else None
+    if t == "mouse":
+        what = a.get("what")
+        if what not in BUTTONS and what not in WHEEL and what != "double":
+            return None
+        return {"type": "mouse", "what": what, "hold": bool(a.get("hold")) and what in BUTTONS,
+                **(_takeover(a) if what in BUTTONS else {})}
     if t == "text":
         txt = str(a.get("text", ""))[:MAX_TEXT]
         return {"type": "text", "text": txt} if txt else None
     if t == "macro":
         steps = []
         for s in a.get("steps", [])[:MAX_STEPS]:
-            steps.append({**key(s), "up": bool(s.get("up")), "ms": max(0, min(MAX_DELAY_MS, int(s.get("ms", 0))))})
+            ms = max(0, min(MAX_DELAY_MS, int(s.get("ms", 0))))
+            if s.get("wait"):
+                steps.append({"wait": True, "ms": ms})
+            elif "mouse" in s:
+                if s["mouse"] in BUTTONS:
+                    steps.append({"mouse": s["mouse"], "up": bool(s.get("up")), "ms": ms})
+                elif s["mouse"] in WHEEL:
+                    steps.append({"mouse": s["mouse"], "up": False, "ms": ms})
+            else:
+                steps.append({**key(s), "up": bool(s.get("up")), "ms": ms})
         if not steps:
             return None
         return {"type": "macro", "steps": steps,
@@ -190,14 +240,30 @@ class Macros:
         self.fired = None          # (name, t): last macro key pressed, for the UI
         self._swallow_up = set()
         self._held = set()
+        self._through = set()      # real keys whose press was passed on to Windows
         self._loops = {}           # name -> threading.Event that stops a running macro
+        self._threads = []         # macro playback threads
+        self._pressed = {}         # name -> the action its current press started
+        self._holding = {}         # name -> keys a "hold" shortcut has down right now
+        self._epoch = {}           # name -> bumped by stop(), so queued presses are dropped
+        self._lock = threading.RLock()
+        self._chord_lock = threading.RLock()  # never held while sending input
+        self._timer = None         # waits to see whether a takeover trigger is being held
+        self._engaged = None       # {"name", "mods", "act"} while one is held down
+        self._loopheld = {}        # name -> keys a running macro has down
+        self._lost = {}            # keys let go while locked, to let go again at unlock
         self._q = queue.Queue()
         threading.Thread(target=self._worker, daemon=True, name="macros").start()
 
     # -------------------------------------------------------------- config
     def configure(self, learned_by_name, binds, enabled=True):
+        old = self.binds
         self.learned = {code: name for name, code in (learned_by_name or {}).items() if name in MACRO_KEYS and code}
-        self.binds = {n: a for n, a in (binds or {}).items() if n in MACRO_KEYS and a}
+        # A shortcut that only repeats what the key sends is left alone: the real keystroke
+        # works everywhere, a simulated one doesn't.
+        codes = {name: code for code, name in self.learned.items()}
+        self.binds = {n: a for n, a in (binds or {}).items()
+                      if n in MACRO_KEYS and a and not (n in codes and same_as_trigger(a, codes[n]))}
         keytrig, chords = {}, {}
         for code, name in self.learned.items():
             mods, key = parse_code(code)
@@ -207,9 +273,34 @@ class Macros:
                 chords[mods] = name
         self._keytrig, self._chords = keytrig, chords
         self.enabled = enabled
-        for name in list(self._loops):
-            if name not in self.binds:
-                self.stop(name)
+        # Anything started by an action that changed, or by any action once macro keys are
+        # off, is stopped and its keys released.
+        for name in MACRO_KEYS:
+            if not enabled or old.get(name) != self.binds.get(name):
+                if name in self._loops or name in self._holding or name in self._pressed:
+                    self.stop(name)
+
+    def reset(self, locked=False):
+        """Stop everything and forget which keys are down, for locking and unlocking the
+        PC: releases made or sent on the lock screen don't arrive, so what was let go on
+        locking is let go again on unlocking."""
+        for ks in list(self._holding.values()):
+            self._lost.update(ks)
+        for held in list(self._loopheld.values()):
+            self._lost.update(dict(held))
+        self._cancel_hold()
+        with self._chord_lock:
+            self._engaged, self._tap = None, None
+            self._mods.clear()
+        self.stop()
+        self._held.clear()
+        self._through.clear()
+        self._pressed.clear()
+        self._keyname.clear()
+        self._swallow_up.clear()
+        if not locked and self._lost:
+            send_keys([(vk, True, ext) for vk, ext in self._lost.items()])
+            self._lost.clear()
 
     def active(self):
         """Whether the keyboard hook is needed for macros right now."""
@@ -237,6 +328,27 @@ class Macros:
                 return None if is_mod else self.learning_done
         if is_mod:
             return r
+        if down and kid in self._through:
+            return None                     # auto-repeat of a key that was let through
+        name = self._claim(kid, down, now)
+        if name is None:
+            if down:
+                self._through.add(kid)
+            else:
+                self._through.discard(kid)
+        return name
+
+    def _claim(self, kid, down, now):
+        """The macro key this event belongs to, or None to leave the key alone."""
+        held = self._keyname.get(kid)
+        if held in self._held:
+            # A key that already fired is followed through to its release, even if the
+            # profile or the bindings changed while it was down.
+            if not down:
+                self._held.discard(held)
+                self._keyname.pop(kid, None)
+                self._queue(held, False, self._pressed.pop(held, None))
+            return held
         if not down and kid in self._swallow_up:
             self._swallow_up.discard(kid)
             return self._keyname.pop(kid, None) or self.learned.get(kid, "M?")
@@ -260,16 +372,18 @@ class Macros:
             if not down:
                 self._keyname.pop(kid, None)
             return None                         # unbound: the key works as it always did
-        if down:
-            if name in self._held:              # Windows auto-repeat while held
-                return name
-            self._held.add(name)
-            self.fired = (name, now)
-        else:
-            self._held.discard(name)
+        if not down:                            # a release with no press of ours behind it
             self._keyname.pop(kid, None)
-        self._q.put((name, down, act))
+            return None
+        self._held.add(name)
+        self._pressed[name] = act
+        self.fired = (name, now)
+        self._queue(name, True, act)
         return name
+
+    def _queue(self, name, down, act):
+        if act:
+            self._q.put((name, down, act, self._epoch.get(name, 0)))
 
     # learning ------------------------------------------------------------
     def _learn(self, kid, down, is_mod, now):
@@ -298,12 +412,64 @@ class Macros:
 
     # modifier-only triggers ----------------------------------------------
     def _mods_used(self):
+        self._cancel_hold()
         if self._tap:
             self._tap["clean"] = False
 
+    def _cancel_hold(self):
+        t, self._timer = self._timer, None
+        if t:
+            t.cancel()
+
+    def _arm_hold(self):
+        """(Re)start the wait after a modifier goes down, if this combination takes over."""
+        self._cancel_hold()
+        if not self._tap or not self._tap["clean"] or not self.enabled or self.learning:
+            return
+        mods = frozenset(self._mods)
+        name = self._chords.get(mods)
+        act = name and self.binds.get(name)
+        if act and act.get("takeover"):
+            self._timer = threading.Timer(HOLD_AFTER, self._engage, (name, mods, act, self._tap))
+            self._timer.daemon = True
+            self._timer.start()
+
+    def _engage(self, name, mods, act, tap):
+        """The trigger has been held alone: let its modifiers go and hold the action down."""
+        with self._chord_lock:
+            if (self._tap is not tap or not tap["clean"] or frozenset(self._mods) != mods
+                    or self.binds.get(name) is not act
+                    or _mouse_clicked(0x0001)):        # clicked since; held from before is fine
+                return
+            act = {**act, "hold": True}
+            self._engaged = {"name": name, "mods": set(mods), "act": act}
+            self._tap = None
+            self.fired = (name, time.time())
+            self._queue(name, True, {"type": "modsup", "mods": sorted(mods)})
+            self._queue(name, True, act)
+        if self.note:
+            self.note(name, True, time.time())
+
     def _track_mods(self, kid, down, now):
-        """Follow Ctrl/Shift/Alt/Win. Returns a name only to swallow an Alt/Win release
-        (replayed with a mask key so it doesn't open a menu)."""
+        """Follow Ctrl/Shift/Alt/Win. Returns a name only to swallow an event: an Alt/Win
+        release (replayed with a mask key so it doesn't open a menu), or anything from a
+        modifier that a held "takeover" trigger has already let go of."""
+        with self._chord_lock:
+            e = self._engaged
+            if e and kid in e["mods"]:
+                if not down:
+                    e["mods"].discard(kid)
+                    self._mods.discard(kid)
+                    if e["act"]:
+                        self._queue(e["name"], False, e["act"])
+                        e["act"] = None
+                    if not e["mods"]:
+                        self._engaged = None
+                return e["name"]
+            if not down:
+                # same lock block as the check above, so the hold timer can't slip between
+                self._cancel_hold()
+                self._mods.discard(kid)
         if down:
             if kid in self._mods:
                 return None                     # auto-repeat
@@ -313,8 +479,8 @@ class Macros:
             self._mods.add(kid)
             if self._tap:
                 self._tap["peak"] |= self._mods
+            self._arm_hold()
             return None
-        self._mods.discard(kid)
         tap = self._tap
         if not tap or not tap["clean"]:
             if not self._mods:
@@ -335,40 +501,73 @@ class Macros:
                 if self.note:
                     self.note(name, True, now)
                     self.note(name, False, now)
-                self._q.put((name, True, act))
-                self._q.put((name, False, act))
+                self._queue(name, True, act)
+                self._queue(name, False, act)
         return swallow
 
     # -------------------------------------------------------------- running
     def test(self, name):
         act = self.binds.get(name)
         if act:
-            self._q.put((name, True, act))
-            self._q.put((name, False, act))
+            self._queue(name, True, act)
+            self._queue(name, False, act)
             self.fired = (name, time.time())
 
-    def stop(self, name=None):
-        for n in ([name] if name else list(self._loops)):
-            ev = self._loops.pop(n, None)
-            if ev:
-                ev.set()
+    def stop(self, name=None, wait=False):
+        """Stop running macros and let go of any key a macro key is holding down."""
+        with self._lock:
+            for n in ([name] if name else MACRO_KEYS):
+                self._epoch[n] = self._epoch.get(n, 0) + 1
+                ev = self._loops.pop(n, None)
+                if ev:
+                    ev.set()
+                self._release(n)
+        if wait:                                # quitting: let playback release its keys
+            for t in list(self._threads):
+                t.join(0.5)
+
+    def _release(self, name):
+        ks = self._holding.pop(name, None)
+        if ks:
+            send_keys([(vk, True, ext) for vk, ext in reversed(ks)])
 
     def _worker(self):
         while True:
-            name, down, act = self._q.get()
+            name, down, act, epoch = self._q.get()
             try:
-                self._run(name, down, act)
+                with self._lock:
+                    if down and act["type"] != "modsup" and epoch != self._epoch.get(name, 0):
+                        continue                # stopped before it got to run
+                    if act["type"] != "launch":
+                        self._run(name, down, act)
+                        continue
+                self._run(name, down, act)      # outside the lock: launching can take a while
             except Exception:
                 pass
 
     def _run(self, name, down, act):
         t = act["type"]
-        if t == "keys":
-            ks = [(k["vk"], k["ext"]) for k in act["keys"]]
+        if t == "modsup":
+            vks = [(int(m.split(":")[0]), m.endswith(":1")) for m in act["mods"]]
+            if any(vk in MASK_VK for vk, _ in vks):     # so Alt/Win don't open a menu
+                send_keys([(VK_MASK, False, False), (VK_MASK, True, False)])
+            send_keys([(vk, True, ext) for vk, ext in vks])
+            return
+        if t in ("keys", "mouse"):
+            if t == "keys":
+                ks = [(k["vk"], k["ext"]) for k in act["keys"]]
+            else:
+                ks = [("left" if act["what"] == "double" else act["what"], False)]
             if act.get("hold"):                 # mirror the macro key: held while it is held
-                send_keys([(vk, not down, ext) for vk, ext in (ks if down else reversed(ks))])
+                self._release(name)
+                if down:
+                    self._holding[name] = ks
+                    send_keys([(vk, False, ext) for vk, ext in ks])
+            elif down and t == "mouse" and act["what"] in WHEEL:
+                send_keys([(act["what"], False, False)])
             elif down:
-                send_keys([(vk, False, ext) for vk, ext in ks] + [(vk, True, ext) for vk, ext in reversed(ks)])
+                tap = [(vk, False, ext) for vk, ext in ks] + [(vk, True, ext) for vk, ext in reversed(ks)]
+                send_keys(tap * 2 if t == "mouse" and act["what"] == "double" else tap)
             return
         if t == "macro":
             rep = act["repeat"]
@@ -381,7 +580,9 @@ class Macros:
                 self.stop(name)
                 ev = threading.Event()
                 self._loops[name] = ev
-                threading.Thread(target=self._play, args=(name, act, ev), daemon=True).start()
+                th = threading.Thread(target=self._play, args=(name, act, ev), daemon=True)
+                self._threads = [x for x in self._threads if x.is_alive()] + [th]
+                th.start()
             return
         if not down:
             return
@@ -396,26 +597,33 @@ class Macros:
             self.on_app_action(t, act["what"])
 
     def _play(self, name, act, ev):
-        held = {}
+        held = self._loopheld[name] = {}
         loops = act["count"] if act["repeat"] == "once" else 10 ** 9
         try:
             for _ in range(loops):
                 for s in act["steps"]:
-                    ms = s["ms"] if act["timing"] == "recorded" else act["delay"] if act["timing"] == "fixed" else 0
+                    if act["timing"] == "none":
+                        ms = 0
+                    else:                       # an explicit pause keeps its own length
+                        ms = s["ms"] if act["timing"] == "recorded" or s.get("wait") else act["delay"]
                     if ms and ev.wait(ms / 1000):
                         return
                     if ev.is_set():
                         return
-                    send_keys([(s["vk"], s["up"], s["ext"])])
+                    if s.get("wait"):
+                        continue
+                    code, ext = s.get("mouse") or s["vk"], s.get("ext", False)
+                    send_keys([(code, s["up"], ext)])
                     if s["up"]:
-                        held.pop(s["vk"], None)
-                    else:
-                        held[s["vk"]] = s["ext"]
+                        held.pop(code, None)
+                    elif code not in WHEEL:
+                        held[code] = ext
                 if act["repeat"] != "once" and ev.wait(0.01):
                     return
         finally:
             # never leave a key stuck down, however the macro ended
             send_keys([(vk, True, ext) for vk, ext in held.items()])
+            held.clear()
             if self._loops.get(name) is ev:
                 self._loops.pop(name, None)
 

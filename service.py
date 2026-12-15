@@ -30,10 +30,11 @@ import anansi as A
 import engine as E
 import macros as MC
 import sources as S
+import synapse as SY
 import updater as UP
 
 APP_NAME = "Anansi Reloaded"
-VERSION = "1.3.0"
+VERSION = "1.4.0"
 REPO = "silverrrsurferrr/Anansi-Reloaded"
 JUST_UPDATED = False      # set by app.py when this start follows a self-update
 BASE = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
@@ -69,8 +70,9 @@ TPM_RIGHTBUTTON, TPM_RETURNCMD, TPM_NONOTIFY = 0x2, 0x100, 0x80
 MOD_ALT, MOD_CONTROL, MOD_NOREPEAT = 0x1, 0x2, 0x4000
 EVENT_SYSTEM_FOREGROUND = 0x0003
 TIMER_TRIM, TIMER_IDLE, TIMER_SAVE = 1, 2, 3
-HK_PREV, HK_NEXT, HK_LIGHTS = 1, 2, 3
-CMD_OPEN, CMD_QUIT, CMD_LIGHTS, CMD_MACROS, CMD_STOPMAC, CMD_PROFILE = 1, 2, 3, 4, 5, 100
+HK_PREV, HK_NEXT, HK_LIGHTS, HK_GAMING = 1, 2, 3, 4
+CMD_OPEN, CMD_QUIT, CMD_LIGHTS, CMD_MACROS, CMD_STOPMAC, CMD_GAMING, CMD_PROFILE = 1, 2, 3, 4, 5, 6, 100
+GAMING_DEFAULT = {"on": False, "win": True, "alttab": False, "altf4": False}
 
 
 class WNDCLASSEXW(ctypes.Structure):
@@ -199,7 +201,7 @@ def exe_of(hwnd):
 # ---------------------------------------------------------------- settings store
 def default_profile(name="Default", effect="spectrum"):
     return {"name": name, "effect": effect, "params": {}, "brightness": 100,
-            "indicators": {"macro": "caps", "game": "off"}, "apps": []}
+            "indicators": {"macro": "caps", "game": "off"}, "apps": [], "gaming": dict(GAMING_DEFAULT)}
 
 
 STARTER_PROFILES = {
@@ -209,6 +211,27 @@ STARTER_PROFILES = {
     "Music": {**default_profile("Music", "audio"), "indicators": {"macro": "beat", "game": "off"}},
     "Movie": {**default_profile("Movie", "ambient"), "brightness": 70},
 }
+
+
+def imported_profile(name, p):
+    """A profile from an exported file, keeping only what is valid."""
+    q = default_profile(name)
+    if p.get("effect") in E.EFFECTS:
+        q["effect"] = p["effect"]
+    elif "effect" in p:
+        q["effect"] = "static"
+    if isinstance(p.get("params"), dict):
+        q["params"] = {k: v for k, v in p["params"].items() if k in E.EFFECTS and isinstance(v, dict)}
+    if "brightness" in p:
+        q["brightness"] = max(0.0, min(100.0, float(p["brightness"])))
+    if isinstance(p.get("gaming"), dict):
+        q["gaming"] = {k: bool(p["gaming"].get(k, v)) for k, v in GAMING_DEFAULT.items()}
+    if isinstance(p.get("indicators"), dict):
+        q["indicators"].update({k: str(v) for k, v in p["indicators"].items() if k in q["indicators"]})
+    macros = {k: MC.clean_action(v) for k, v in (p.get("macros") or {}).items() if k in MC.MACRO_KEYS}
+    q["macros"] = {k: v for k, v in macros.items() if v}
+    q["apps"] = sorted({str(a).lower() for a in (p.get("apps") or []) if a})[:40]
+    return q
 
 
 def migrate_old_install():
@@ -232,11 +255,33 @@ def migrate_old_install():
 class Store:
     def __init__(self):
         self.lock = threading.RLock()
+        self.recovered = None              # set when a damaged settings file was found
         self.data = self._load()
 
     def _load(self):
+        """The settings file, or the backup of the last good one, or the defaults. A file
+        that can't be read is moved aside, never overwritten."""
+        d = self._read(DATA_FILE)
+        if d:
+            return d
+        kept = None
+        if os.path.exists(DATA_FILE):
+            kept = f"{DATA_FILE}.damaged-{time.strftime('%Y%m%d-%H%M%S')}"
+            try:
+                os.replace(DATA_FILE, kept)
+            except OSError:
+                kept = None
+        d = self._read(DATA_FILE + ".bak")
+        if kept:
+            source = "your last backup" if d else "the default settings"
+            self.recovered = (f"The settings file was damaged, so {source} was loaded. "
+                              f"The damaged file was kept as {os.path.basename(kept)}.")
+        return d or {"active": "Default", "profiles": copy.deepcopy(STARTER_PROFILES), "auto_switch": False,
+                     "default_profile": "Default", "settings": dict(DEFAULT_SETTINGS), "heat": {}}
+
+    def _read(self, path):
         try:
-            with open(DATA_FILE, encoding="utf-8") as f:
+            with open(path, encoding="utf-8") as f:
                 d = json.load(f)
             if d.get("profiles"):
                 for n, p in d["profiles"].items():
@@ -252,10 +297,9 @@ class Store:
                 if d.get("active") not in d["profiles"]:
                     d["active"] = next(iter(d["profiles"]))
                 return d
-        except (OSError, ValueError):
+        except (OSError, ValueError, TypeError, AttributeError, KeyError, StopIteration):
             pass
-        return {"active": "Default", "profiles": copy.deepcopy(STARTER_PROFILES), "auto_switch": False,
-                "default_profile": "Default", "settings": dict(DEFAULT_SETTINGS), "heat": {}}
+        return None
 
     def save(self):
         with self.lock:
@@ -263,6 +307,8 @@ class Store:
             tmp = DATA_FILE + ".tmp"
             with open(tmp, "w", encoding="utf-8") as f:
                 json.dump(self.data, f, indent=1)
+            if os.path.exists(DATA_FILE):
+                os.replace(DATA_FILE, DATA_FILE + ".bak")
             os.replace(tmp, DATA_FILE)
 
     @property
@@ -337,6 +383,7 @@ class Service:
                               indicators=p["indicators"], gamma=s["gamma"], fps=s["fps"])
         self._sync_night()
         self._sync_macros()
+        self._sync_gaming()
         self._sync_hook()
         self._update_tip()
 
@@ -349,16 +396,44 @@ class Service:
     def _sync_hook(self):
         """Only keep the global keyboard hook while something actually uses keystrokes."""
         need = (self.engine.needs_keys() or self.ui_open or self.store.data["settings"].get("heatmap_background")
-                or self.macros.active())
+                or self.macros.active() or self.keys.gaming)
         if need and not self.keys.running:
             self.keys.start()
         elif not need and self.keys.running:
             self.keys.stop()
+            self.macros.reset()             # no more releases will be seen
+            self.keys.forget()
             self._save_heat()
+
+    # ------------------------------------------------------------ gaming mode
+    def _sync_gaming(self):
+        g = self.store.profile.get("gaming") or GAMING_DEFAULT
+        self.keys.gaming = dict(g) if g.get("on") else None
+        self.engine.gaming = bool(g.get("on"))
+        self.engine.wake()
+
+    def rpc_set_gaming(self, key, value):
+        if key not in GAMING_DEFAULT:
+            return False
+        g = {**GAMING_DEFAULT, **(self.store.profile.get("gaming") or {}), key: bool(value)}
+        self.store.profile["gaming"] = g
+        self._sync_gaming()
+        self.call(self._sync_hook)
+        self._save_soon()
+        return g
+
+    def toggle_gaming(self):
+        on = not (self.store.profile.get("gaming") or GAMING_DEFAULT)["on"]
+        self.rpc_set_gaming("on", on)
+        self._toast("Gaming mode on" if on else "Gaming mode off")
 
     # ------------------------------------------------------------ macro keys
     def _sync_macros(self):
         s = self.store.data["settings"]
+        active = self.store.data["active"]
+        if getattr(self, "_macro_profile", active) != active:
+            self.macros.stop()              # however the profile changed
+        self._macro_profile = active
         self.macros.configure(s.get("macro_keys", {}), self.store.profile.get("macros", {}),
                               s.get("macros_enabled", True))
 
@@ -490,6 +565,8 @@ class Service:
                      can_install_now=lambda: not self.ui_open and not self.macros.running() and not self.macros.learning,
                      do_install=lambda: self._install_update(False),
                      on_available=lambda v: self.notify(f"Version {v} is ready. Open Settings → Updates to install it."))
+        if self.store.recovered:
+            self.notify(self.store.recovered, "Settings recovered")
         if JUST_UPDATED:
             self.notify(f"Updated to version {VERSION}. Your profiles and settings are kept.")
         if open_ui:
@@ -520,7 +597,7 @@ class Service:
             if msg == WM_WTSSESSION_CHANGE:
                 if wp in (7, 8):            # WTS_SESSION_LOCK / UNLOCK
                     self.locked = wp == 7
-                    self._set_pause()
+                    self._session_changed()
                 return 0
             if msg == WM_TIMER:
                 if wp == TIMER_TRIM:
@@ -540,6 +617,12 @@ class Service:
             pass
         return user32.DefWindowProcW(hwnd, msg, wp, lp)
 
+    def _session_changed(self):
+        # Releases made on the lock screen are never seen: let everything go.
+        self.macros.reset(self.locked)
+        self.keys.forget()
+        self._set_pause()
+
     def _taskbar_msg(self):
         if not hasattr(self, "_tbm"):
             self._tbm = user32.RegisterWindowMessageW("TaskbarCreated")
@@ -554,9 +637,10 @@ class Service:
             user32.RegisterHotKey(self.hwnd, HK_PREV, m, 0x21)
             user32.RegisterHotKey(self.hwnd, HK_NEXT, m, 0x22)
             user32.RegisterHotKey(self.hwnd, HK_LIGHTS, m, 0x23)
+            user32.RegisterHotKey(self.hwnd, HK_GAMING, m, 0x24)
             self._hotkeys = True
         elif not want_hk and self._hotkeys:
-            for i in (HK_PREV, HK_NEXT, HK_LIGHTS):
+            for i in (HK_PREV, HK_NEXT, HK_LIGHTS, HK_GAMING):
                 user32.UnregisterHotKey(self.hwnd, i)
             self._hotkeys = False
         want_fg = bool(self.store.data.get("auto_switch"))
@@ -572,6 +656,7 @@ class Service:
             self._shellhook = want_sh
         self._sync_night()
         self._sync_macros()
+        self._sync_gaming()
         if s.get("idle_minutes"):
             user32.SetTimer(self.hwnd, TIMER_IDLE, 5000, None)
         else:
@@ -589,6 +674,8 @@ class Service:
             self.lights_off = not self.lights_off
             self._set_pause()
             self._toast("Lights off" if self.lights_off else "Lights on")
+        elif hk == HK_GAMING:
+            self.toggle_gaming()
 
     def _fullscreen_app(self):
         fg = user32.GetForegroundWindow()
@@ -635,6 +722,7 @@ class Service:
         match = next((n for n, p in prof.items() if exe in p.get("apps", [])), None)
         target = match or self.store.data.get("default_profile")
         if target in prof and target != self.store.data["active"]:
+            self.macros.stop()              # as for a manual profile change
             self.store.data["active"] = target
             self._apply_profile()
             self._save_soon()
@@ -686,6 +774,8 @@ class Service:
         user32.SetMenuDefaultItem(m, CMD_OPEN, 0)
         user32.AppendMenuW(m, MF_POPUP, sub, "Profile")
         user32.AppendMenuW(m, MF_STRING | (MF_CHECKED if self.lights_off else 0), CMD_LIGHTS, "Lights off\tCtrl+Alt+End")
+        user32.AppendMenuW(m, MF_STRING | (MF_CHECKED if self.engine.gaming else 0), CMD_GAMING,
+                           "Gaming mode\tCtrl+Alt+Home")
         if d["settings"].get("macro_keys"):
             user32.AppendMenuW(m, MF_STRING | (MF_CHECKED if d["settings"].get("macros_enabled", True) else 0), CMD_MACROS, "Macro keys")
         if self.macros.running():
@@ -705,6 +795,8 @@ class Service:
         elif cmd == CMD_LIGHTS:
             self.lights_off = not self.lights_off
             self._set_pause()
+        elif cmd == CMD_GAMING:
+            self.toggle_gaming()
         elif cmd == CMD_MACROS:
             self.rpc_set_setting("macros_enabled", not self.store.data["settings"].get("macros_enabled", True))
         elif cmd == CMD_STOPMAC:
@@ -743,7 +835,7 @@ class Service:
         user32.SetTimer(self.hwnd, TIMER_TRIM, 1500, None)
 
     def quit(self):
-        self.macros.stop()                  # release any key a running macro holds
+        self.macros.stop(wait=True)         # release any key a running macro holds
         self._save_heat()
         self._save()
         self.engine.stop()
@@ -847,6 +939,7 @@ class Service:
             "rollover": self.keys.max_rollover,
             "audio": {"ok": a.ok, "err": a.error, "level": a.level, "beat": a.beat, "bands": a.bands},
             "writes": self.dev.writes, "toast": toast, "status": e.fx_status, "active": self.store.data["active"], "effect": e.effect,
+            "gaming": e.gaming,
         }
 
     def rpc_heat(self):
@@ -1034,17 +1127,51 @@ class Service:
             name, i = base, 2
             while name in self.store.data["profiles"]:
                 name, i = f"{base} {i}", i + 1
-            q = default_profile(name)
-            q.update({k: p[k] for k in ("effect", "params", "brightness", "indicators") if k in p})
-            if q["effect"] not in E.EFFECTS:
-                q["effect"] = "static"
-            q["name"] = name
+            q = imported_profile(name, p)
+            taken = {a for o in self.store.data["profiles"].values() for a in o.get("apps", [])}
+            q["apps"] = [a for a in q["apps"] if a not in taken]
             self.store.data["profiles"][name] = q
             self.call(self.select_profile, name)
             self.store.data["active"] = name
             return self.rpc_get_state()
+        except (OSError, ValueError, TypeError, AttributeError, KeyError) as e:
+            return {"error": f"Couldn't import: {e}"}
+
+    def rpc_import_synapse_from(self, path):
+        """Add the Anansi profiles from a Synapse 2 export. The active profile stays."""
+        try:
+            found, skipped = SY.read(path)
         except (OSError, ValueError) as e:
             return {"error": f"Couldn't import: {e}"}
+        profiles = self.store.data["profiles"]
+        learned = self.store.data["settings"].get("macro_keys", {})
+        report = []
+        for p in found:
+            base = p["name"] or "Synapse profile"
+            name, i = base, 2
+            while name in profiles:
+                name, i = f"{base} {i}", i + 1
+            q = imported_profile(name, p)
+            taken = {a for o in profiles.values() for a in o.get("apps", [])}
+            q["apps"] = [a for a in q["apps"] if a not in taken]
+            # A key that already sends exactly this needs no action: the real keystroke
+            # works everywhere, a simulated one doesn't.
+            for k, act in list(q["macros"].items()):
+                if act["type"] == "keys" and k in learned and \
+                        {int(c.split(":")[0]) for c in learned[k].split("+")} == {x["vk"] for x in act["keys"]}:
+                    del q["macros"][k]
+            profiles[name] = q
+            report.append(f"{name}: {len(q['macros'])} macro/thumb key settings" +
+                          "".join(f"\n  - {n}" for n in p["notes"]))
+        if skipped:
+            report.append("Skipped (not Anansi profiles): " + ", ".join(skipped))
+        if any(k[0] == "T" and a.get("hold") for p in found for k, a in p["macros"].items()):
+            report.append("Thumb keys that send only Ctrl, Shift or Alt act on a tap. To have one held "
+                          "instead, switch on Hold for it on the Macro Keys page.")
+        if any(k not in learned for k in MC.MACRO_KEYS):
+            report.append("Set up each M and T key once on the Macro Keys page so its setting can run.")
+        self._save()
+        return {**self.rpc_get_state(), "report": "\n".join(report)}
 
     # ---- updates
     def _install_update(self, reopen):

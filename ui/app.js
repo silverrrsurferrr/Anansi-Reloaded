@@ -374,6 +374,13 @@ $('#plist').onclick = async e => {
 $('#pnew').onclick = newProfile;
 $('#pexport').onclick = async () => { if (await api.export_profile()) toast('Profile exported', 'ok'); };
 $('#pimport').onclick = async () => { const r = await api.import_profile(); if (r) r.error ? toast(r.error, 'err') : (load(r), toast('Profile imported', 'ok')); };
+$('#psynapse').onclick = async () => {
+  const r = await api.import_synapse();
+  if (!r) return;
+  if (r.error) return toast(r.error, 'err', 4000);
+  load(r);
+  alert('Imported from Razer Synapse\n\n' + r.report);
+};
 $('#autosw').onchange = e => api.set_auto_switch(e.target.checked, $('#fallback').value);
 $('#fallback').onchange = e => api.set_auto_switch($('#autosw').checked, e.target.value);
 
@@ -422,7 +429,18 @@ function buildSettings() {
   $('#nstart').value = S.settings.night_start; $('#nend').value = S.settings.night_end;
   $('#ndim').value = S.settings.night_dim; $('#nwarm').value = S.settings.night_warm; paintNight();
   paintNotify();
+  paintGaming();
 }
+/* gaming mode (part of the active profile) */
+function paintGaming() {
+  const g = S.profile.gaming || {on: false, win: true, alttab: false, altf4: false};
+  $('#gprof').textContent = S.active.toUpperCase();
+  $$('[data-game]').forEach(i => { i.checked = !!g[i.dataset.game]; });
+}
+$$('[data-game]').forEach(i => i.onchange = async () => {
+  const g = await api.set_gaming(i.dataset.game, i.checked);
+  if (g) { S.profile.gaming = g; paintGaming(); }
+});
 /* night shift */
 const HOURS = Array.from({length: 24}, (_, h) => `<option value="${h}">${String(h).padStart(2, '0')}:00</option>`).join('');
 $('#nstart').innerHTML = HOURS; $('#nend').innerHTML = HOURS;
@@ -570,7 +588,7 @@ async function tick() {
   if (f.toast) { toast(f.toast.text, 'info', 1800); }
   if (f.macro) MAC.frame(f.macro);
   if (f.update) drawUpdate(f.update);
-  if (S && f.active !== S.active) load(await api.get_state());
+  if (S && (f.active !== S.active || f.gaming !== !!(S.profile.gaming && S.profile.gaming.on))) load(await api.get_state());
   // keys
   for (const [, kid, down] of f.events) {
     const id = KB.idOf(kid); if (!id) continue;

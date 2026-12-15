@@ -3,7 +3,7 @@
 # Anansi Reloaded
 ### The software your Razer Anansi keyboard deserves
 
-**M1–M5 macro keys and T1–T7 thumb keys · 31 lighting effects · Strobe · Music visualizer · Macro & gaming LEDs · Per-app profiles: in one fast, free app for Windows 10 and 11.**
+**M1–M5 macro keys and T1–T7 thumb keys · Gaming mode · 31 lighting effects · Music visualizer · Macro & gaming LEDs · Per-app profiles: in one fast, free app for Windows 10 and 11.**
 
 [![Download for Windows](https://img.shields.io/badge/Download-Windows%20.exe-44d62c?style=for-the-badge&logo=windows&logoColor=white)](https://github.com/silverrrsurferrr/Anansi-Reloaded/releases/latest)
 [![Latest release](https://img.shields.io/github/v/release/silverrrsurferrr/Anansi-Reloaded?style=for-the-badge&color=4d8dff)](https://github.com/silverrrsurferrr/Anansi-Reloaded/releases/latest)
@@ -17,11 +17,13 @@
 
 ## Bring your Razer Anansi into the modern era
 
-The **Razer Anansi** MMO gaming keyboard was only ever supported by the old **Razer Synapse 2**, which is no longer developed and only offered a few basic lighting options. **Anansi Reloaded** replaces it with a modern app that unlocks lighting the keyboard was never given before.
+The **Razer Anansi** MMO gaming keyboard was only ever supported by the old **Razer Synapse 2**, which is no longer developed and only offered a few basic lighting options. **Anansi Reloaded** is a modern alternative that unlocks lighting the keyboard was never given before. It doesn't do everything Synapse did: see [what it doesn't do](#what-it-doesnt-do).
 
 It's a single, portable `.exe`. Download it, double-click it, and your Anansi comes back to life. There's no installer, no account, no ads and no telemetry.
 
-- ⌨️ **Macro keys M1–M5 and thumb keys T1–T7:** click one in Key Lab or on the Macro Keys page to give it shortcuts, recorded macros, text, media keys, app launches, profile and lighting controls
+- ⌨️ **Macro keys M1–M5 and thumb keys T1–T7:** click one in Key Lab or on the Macro Keys page to give it shortcuts, macros you can record and edit step by step, mouse clicks and scrolling, text, media keys, app launches, profile and lighting controls
+- 🛡️ **Gaming mode:** block the Windows keys, and Alt + Tab or Alt + F4 if you like, with the green LED lit while it's on
+- 📥 **Import from Razer Synapse 2:** bring over your exported Anansi profiles
 - 🔄 **Updates itself** from GitHub, checked against GitHub's checksum, with a button in Settings if you'd rather choose when
 - 🌈 **31 lighting effects**, from classic breathing and spectrum to strobe, fire, thunderstorm, ocean, lava lamp and synthwave
 - 🎵 **Music visualizer** that lights the keyboard to whatever your PC is playing (no microphone needed)
@@ -60,15 +62,16 @@ Give each of the Anansi's five macro keys and seven thumb keys its own job, with
 | Action | What it does |
 | --- | --- |
 | **Shortcut** | Any key or combination (Ctrl + Shift + M, F5, Alt + Tab…). Optional **hold mode** keeps it pressed while you hold the macro key, for movement, sprint or push-to-talk |
-| **Macro** | Record a key sequence with its real timing. Play it once, up to 99 times, **while held** or **toggled** on and off. Use the recorded timing, a fixed delay or full speed |
+| **Macro** | Record keys, mouse buttons and scrolling with their real timing, then edit the steps: reorder, delete, change a key or delay, or insert presses, clicks and pauses. Play it once, up to 99 times, **while held** or **toggled** on and off. Use the recorded timing, a fixed delay or full speed |
 | **Text** | Types a phrase, in any language, emoji included |
+| **Mouse** | Left, right, middle, double, back or forward click, or scroll. A button can stay held while you hold the key |
 | **Media** | Play/pause, next, previous, stop, volume up/down, mute |
 | **Launch** | Opens a program, shortcut, file, folder or website |
 | **Profile / Lighting** | Switch profile, turn the lights on/off, change effect or brightness |
 | **Disable** | Switch the key off so stray presses do nothing |
 
 - **Set up in one press.** The macro keys don't have codes of their own: each sends whatever key is stored for it in the keyboard. Press a macro key once and the app learns it. If it shares its code with a real key (for example, keys you set in Synapse), the app tells you so.
-- **Thumb keys:** the T1–T7 keys usually send Ctrl, Shift and Alt combinations. A thumb key set up like that runs its action when you **tap** it (press and let go quickly, with no other key or click), and keeps working as a normal modifier when you hold it or use it in shortcuts like Ctrl + C.
+- **Thumb keys:** the T1–T7 keys usually send Ctrl, Shift and Alt combinations. A thumb key set up like that runs its action when you **tap** it (press and let go quickly, with no other key or click), and keeps working as a normal modifier when you hold it or use it in shortcuts like Ctrl + C. A shortcut or mouse button can instead be **held** while you hold the thumb key: switch that on per key. Because the keyboard sends the same signal for both, your real modifier then does the same when held on its own for a quarter of a second, so keep it to a game profile.
 - **Per profile:** macros belong to a profile, so linking a profile to a game gives you game-only macros.
 - Macro output is sent with game-friendly scan codes, never triggers another macro, and never leaves a key stuck down. Changing profile or quitting stops anything still running.
 - Pressed macro keys light up live in Key Lab and on the Macro Keys page.
@@ -79,8 +82,24 @@ The Anansi's red **macro LED** and green **gaming LED** can each show something 
 ### Profiles and automatic switching
 - Create as many profiles as you like (Default, Gaming, Music, Movie…)
 - **Link a profile to an app:** it switches the moment that game or app comes to the front, then switches back
-- **Global hotkeys:** <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>PgUp</kbd> / <kbd>PgDn</kbd> changes profile, <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>End</kbd> turns the lights off
+- **Global hotkeys:** <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>PgUp</kbd> / <kbd>PgDn</kbd> changes profile, <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>End</kbd> turns the lights off, <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>Home</kbd> toggles gaming mode
 - Export and import profiles to share them
+
+### Gaming mode
+Turn it on in **Settings**, from the tray menu or with <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>Home</kbd>. It blocks the Windows keys, and optionally Alt + Tab and Alt + F4, and lights the green gaming LED. The choice is saved with each profile. While it's on it applies to every keyboard on the PC, and it needs the app running.
+
+### Coming from Razer Synapse 2
+Export your profiles from Synapse, then choose **Profiles → Import from Synapse**. Only Razer Anansi profiles are imported: the profile name, backlight, gaming mode, linked program and what M1 to M5 and T1 to T7 were set to (a key, a combination or disabled). Remaps of ordinary keys, Synapse macros and other assignment types don't carry over, and the app lists what it left out.
+
+### What it doesn't do
+Compared with Synapse 2 on the Anansi:
+
+- Remap ordinary keys (only M1 to M5 and T1 to T7 are programmable)
+- Record macros on the fly from the keyboard, or keep a shared macro library
+- Control other Razer devices, or the microphone volume and mute
+- Sync profiles to the cloud
+- It may not work while a game or program **run as administrator** is in front: Windows stops ordinary apps
+  from sending input to it, and may hide its keystrokes from them.
 
 ### Key Lab
 - **Key tester** for every key, including the M1 to M5 macro keys once they're set up
@@ -118,10 +137,10 @@ The Anansi's red **macro LED** and green **gaming LED** can each show something 
 ## FAQ
 
 **Is there Razer Anansi software for Windows 10 or Windows 11?**
-Yes, this one. Anansi Reloaded is a modern replacement for Razer Synapse 2 on the Anansi, and it runs on Windows 10 and 11.
+Yes, this one. Anansi Reloaded is an unofficial, modern alternative to Razer Synapse 2 for the Anansi, and it runs on Windows 10 and 11. See [what it doesn't do](#what-it-doesnt-do).
 
 **Where can I download a Razer Anansi driver?**
-The Anansi works as a normal keyboard with the driver built into Windows. Anansi Reloaded adds the lighting control, LED control and profiles that Synapse used to provide.
+The Anansi works as a normal keyboard with the driver built into Windows. Anansi Reloaded adds lighting control, LED control, profiles, macro and thumb keys and gaming mode.
 
 **How do I change the backlight colour on the Razer Anansi?**
 Open the app → **Lighting** → **Static** → pick a colour. Or choose any of the 31 effects.
@@ -176,6 +195,7 @@ python -m PyInstaller --noconfirm --windowed --onefile --name "Anansi Reloaded" 
 | `engine.py` | Lighting engine and all effects |
 | `updater.py` | Self-update from GitHub releases, verified by SHA-256 |
 | `macros.py` | Macro keys: learning, actions and playback |
+| `synapse.py` | Import of Anansi profiles exported from Razer Synapse 2 |
 | `anansi.py` | USB HID protocol for the Razer Anansi, with its safety allowlist |
 | `sources.py` | Keyboard hook, audio capture, screen colour, CPU load |
 | `winframe.py` | Window resizing and snapping |
@@ -187,4 +207,4 @@ python -m PyInstaller --noconfirm --windowed --onefile --name "Anansi Reloaded" 
 
 <sub>Anansi Reloaded is an independent, unofficial project and is not affiliated with or endorsed by Razer Inc. Razer, Anansi and Synapse are trademarks of Razer Inc. Product names are used only to identify compatible hardware.</sub>
 
-<sub>Keywords: Razer Anansi software, Razer Anansi driver, Razer Anansi Windows 10, Razer Anansi Windows 11, Razer Anansi lighting, Razer Anansi backlight colour, Razer Anansi Synapse alternative, Razer Synapse 2 replacement, Anansi MMO keyboard, Razer Anansi RGB, Razer Anansi strobe, Razer Anansi breathing effect, Razer Anansi macro keys, Razer Anansi M1-M5 remap, Razer Anansi thumb keys T1-T7, Razer Anansi macro software, Razer Anansi bootloader fix, Razer Anansi not working, Razer Anansi macro LED, keyboard music visualizer, RGB keyboard software Windows.</sub>
+<sub>Keywords: Razer Anansi software, Razer Anansi driver, Razer Anansi Windows 10, Razer Anansi Windows 11, Razer Anansi lighting, Razer Anansi backlight colour, Razer Anansi Synapse alternative, Razer Synapse 2 alternative, Anansi MMO keyboard, Razer Anansi RGB, Razer Anansi strobe, Razer Anansi breathing effect, Razer Anansi macro keys, Razer Anansi M1-M5 remap, Razer Anansi thumb keys T1-T7, Razer Anansi macro software, Razer Anansi bootloader fix, Razer Anansi not working, Razer Anansi macro LED, keyboard music visualizer, RGB keyboard software Windows.</sub>
