@@ -19,6 +19,7 @@ import ctypes
 import getpass
 import json
 import os
+import re
 import subprocess
 import sys
 import threading
@@ -29,12 +30,13 @@ from ctypes import wintypes as W
 import anansi as A
 import engine as E
 import macros as MC
+import osd as OSD
 import sources as S
 import synapse as SY
 import updater as UP
 
 APP_NAME = "Anansi Reloaded"
-VERSION = "1.4.0"
+VERSION = "1.5.0"
 REPO = "silverrrsurferrr/Anansi-Reloaded"
 JUST_UPDATED = False      # set by app.py when this start follows a self-update
 BASE = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
@@ -48,7 +50,10 @@ DEFAULT_SETTINGS = {"close_to_tray": True, "start_with_windows": False, "gamma":
                     "heatmap_background": False, "flash_warning_ok": False,
                     "notify_flash": False, "notify_color": "#ffffff", "notify_apps": {}, "notify_skip_fullscreen": True,
                     "night_shift": False, "night_start": 22, "night_end": 7, "night_dim": 35, "night_warm": 70,
-                    "macro_keys": {}, "macros_enabled": True, "auto_update": True}
+                    "macro_keys": {}, "macros_enabled": True, "auto_update": True,
+                    "osd": True, "osd_pos": "bottom", "chatter_ms": 0,
+                    "onair": False, "onair_color": "#ff1a1a", "onair_style": "pulse", "onair_popup": True,
+                    "counters": {}}
 
 user32 = ctypes.WinDLL("user32", use_last_error=True)
 kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
@@ -69,9 +74,9 @@ MF_STRING, MF_POPUP, MF_SEPARATOR, MF_GRAYED, MF_CHECKED = 0x0, 0x10, 0x800, 0x1
 TPM_RIGHTBUTTON, TPM_RETURNCMD, TPM_NONOTIFY = 0x2, 0x100, 0x80
 MOD_ALT, MOD_CONTROL, MOD_NOREPEAT = 0x1, 0x2, 0x4000
 EVENT_SYSTEM_FOREGROUND = 0x0003
-TIMER_TRIM, TIMER_IDLE, TIMER_SAVE = 1, 2, 3
-HK_PREV, HK_NEXT, HK_LIGHTS, HK_GAMING = 1, 2, 3, 4
-CMD_OPEN, CMD_QUIT, CMD_LIGHTS, CMD_MACROS, CMD_STOPMAC, CMD_GAMING, CMD_PROFILE = 1, 2, 3, 4, 5, 6, 100
+TIMER_TRIM, TIMER_IDLE, TIMER_SAVE, TIMER_AIR = 1, 2, 3, 4
+HK_PREV, HK_NEXT, HK_LIGHTS, HK_GAMING, HK_RECORD = 1, 2, 3, 4, 5
+CMD_OPEN, CMD_QUIT, CMD_LIGHTS, CMD_MACROS, CMD_STOPMAC, CMD_GAMING, CMD_RECORD, CMD_PROFILE = 1, 2, 3, 4, 5, 6, 7, 100
 GAMING_DEFAULT = {"on": False, "win": True, "alttab": False, "altf4": False}
 
 
@@ -199,6 +204,11 @@ def exe_of(hwnd):
 
 
 # ---------------------------------------------------------------- settings store
+def fmt_secs(n):
+    n = int(n)
+    return f"{n // 60} min {n % 60} s" if n >= 60 and n % 60 else f"{n // 60} min" if n >= 60 else f"{n} s"
+
+
 def default_profile(name="Default", effect="spectrum"):
     return {"name": name, "effect": effect, "params": {}, "brightness": 100,
             "indicators": {"macro": "caps", "game": "off"}, "apps": [], "gaming": dict(GAMING_DEFAULT)}
@@ -228,8 +238,11 @@ def imported_profile(name, p):
         q["gaming"] = {k: bool(p["gaming"].get(k, v)) for k, v in GAMING_DEFAULT.items()}
     if isinstance(p.get("indicators"), dict):
         q["indicators"].update({k: str(v) for k, v in p["indicators"].items() if k in q["indicators"]})
-    macros = {k: MC.clean_action(v) for k, v in (p.get("macros") or {}).items() if k in MC.MACRO_KEYS}
-    q["macros"] = {k: v for k, v in macros.items() if v}
+    for field in ("macros", "macros2"):
+        acts = {k: MC.clean_action(v) for k, v in (p.get(field) or {}).items() if k in MC.MACRO_KEYS}
+        q[field] = {k: v for k, v in acts.items() if v}
+    if p.get("layer_key") in MC.MACRO_KEYS:
+        q["layer_key"] = p["layer_key"]
     q["apps"] = sorted({str(a).lower() for a in (p.get("apps") or []) if a})[:40]
     return q
 
@@ -331,6 +344,15 @@ class Service:
         self.macros = MC.Macros(self._macro_app_action)
         self.keys.interceptor = self.macros.intercept
         self.macros.note = self.keys._note          # thumb-key taps light up in the live views
+        self.osd = OSD.Osd()
+        self.timers = {}                            # running timer keys: name -> {end, label, ...}
+        self._timer_thread = None
+        self._air = False
+        self.macros.on_layer = self._on_layer
+        self.macros.on_timer = self._timer_pressed
+        self.macros.on_rec = self._on_rec
+        self.macros.on_recorded = lambda n, a, l2: self.call(self._apply_recorded, n, a, l2)
+        self.macros.on_counter = lambda: self._save_soon()
         self.keys.counts.update(self.store.data.get("heat", {}))
         self.engine = E.Engine(self.dev, self.keys)
         self.engine.on_bootloader = lambda: self.notify(
@@ -396,7 +418,7 @@ class Service:
     def _sync_hook(self):
         """Only keep the global keyboard hook while something actually uses keystrokes."""
         need = (self.engine.needs_keys() or self.ui_open or self.store.data["settings"].get("heatmap_background")
-                or self.macros.active() or self.keys.gaming)
+                or self.macros.active() or self.keys.gaming or self.store.data["settings"].get("chatter_ms"))
         if need and not self.keys.running:
             self.keys.start()
         elif not need and self.keys.running:
@@ -434,8 +456,10 @@ class Service:
         if getattr(self, "_macro_profile", active) != active:
             self.macros.stop()              # however the profile changed
         self._macro_profile = active
-        self.macros.configure(s.get("macro_keys", {}), self.store.profile.get("macros", {}),
-                              s.get("macros_enabled", True))
+        p = self.store.profile
+        self.macros.counters = s.setdefault("counters", {})
+        self.macros.configure(s.get("macro_keys", {}), p.get("macros", {}), s.get("macros_enabled", True),
+                              p.get("macros2", {}), p.get("layer_key"))
 
     def _macro_app_action(self, kind, what):
         """Profile and lighting actions bound to a macro key (runs on the macro thread)."""
@@ -463,6 +487,140 @@ class Service:
             self.rpc_set_brightness(b)
             self._toast(f"Brightness {round(b)}%")
 
+    # ------------------------------------------------------------ popups and extras
+    def _accent(self):
+        c = tuple(int(v) for v in self.engine.raw)
+        return c if max(c) > 90 else (68, 214, 44)
+
+    def _osd(self, text, sub="", secs=1.6, accent=None, hold=False):
+        """The on-screen popup, unless the window is open (it shows its own messages)."""
+        if not self.ui_open and self.store.data["settings"].get("osd", True):
+            self.osd.show(text, sub, secs, accent or self._accent(), hold)
+            return True
+        return False
+
+    def _on_layer(self, on):
+        if on:
+            self._osd("Layer 2", "Second set of macro keys", hold=True, accent=(120, 140, 255))
+        else:
+            self.osd.hide()
+
+    def _timer_pressed(self, name, act):
+        now = time.time()
+        if name in self.timers and act.get("again") == "cancel":
+            del self.timers[name]
+            self._osd("Timer cancelled", (act.get("label") or name), 1.4, (200, 200, 200))
+        else:
+            self.timers[name] = {"end": now + act["seconds"], "label": (act.get("label") or name),
+                                 "popup": act.get("popup", True), "sound": act.get("sound", False)}
+            if act.get("popup", True):
+                self._osd((act.get("label") or name), f"Timer started · {fmt_secs(act['seconds'])}", 1.6)
+        self._timers_sync()
+        if not (self._timer_thread and self._timer_thread.is_alive()) and self.timers:
+            self._timer_thread = threading.Thread(target=self._timer_loop, daemon=True, name="timers")
+            self._timer_thread.start()
+
+    @staticmethod
+    def timers_label(act, name):
+        return act.get("label") or name
+
+    def _timers_sync(self):
+        end = max((t["end"] for t in self.timers.values()), default=0)
+        self.engine.timer_led = time.perf_counter() + (end - time.time()) if self.timers else None
+        self.engine.wake()
+
+    def _timer_loop(self):
+        while self.timers:
+            time.sleep(0.25)
+            now = time.time()
+            for name, t in list(self.timers.items()):
+                left = t["end"] - now
+                if left <= 0:
+                    self.timers.pop(name, None)
+                    self._timers_sync()
+                    self._osd(f"{t['label']} ready", "Timer finished", 2.5, (68, 214, 44))
+                    if not self.engine.paused_reason:
+                        self.engine.flash((68, 214, 44), 1.8, "pulse")
+                    if t["sound"]:
+                        try:
+                            user32.MessageBeep(0x40)
+                        except Exception:
+                            pass
+                elif t["popup"] and left <= 3.05 and int(left * 4) % 4 == 0:
+                    self._osd(t["label"], f"{max(1, round(left))} s", 1.1)
+
+    def _poll_air(self):
+        """The on-air light: the keyboard turns a colour while any app is using the microphone."""
+        s = self.store.data["settings"]
+        try:
+            users = S.mic_users() if s.get("onair") else []
+        except Exception:
+            users = []
+        if bool(users) != self._air:
+            self._air = bool(users)
+            col = E.hex2rgb(s.get("onair_color") or "#ff1a1a")
+            self.engine.onair = (col, s.get("onair_style", "pulse")) if users else None
+            self.engine.wake()
+            if users and s.get("onair_popup", True):
+                self._osd("You're on air", ", ".join(users[:3]), 2.6, col)
+            elif not users and s.get("onair_popup", True):
+                self._osd("Microphone off", "", 1.2, (150, 158, 172))
+
+    def _on_rec(self, ev, data):
+        """Progress of an on-the-fly recording (runs on the keyboard hook thread)."""
+        if ev == "start":
+            self._osd("Recording macro", "Type the keys · Ctrl+Alt+Insert to finish · Esc cancels",
+                      hold=True, accent=(255, 70, 70))
+        elif ev == "stop":
+            self._osd(f"Recorded {data} key press{'es' if data != 1 else ''}",
+                      "Now press the M or T key to save it there · Esc cancels", 20, hold=True, accent=(255, 190, 60))
+        elif ev == "saved":
+            self._osd(f"Saved to {data}", "Recorded macro, ready to use", 2.2, (68, 214, 44))
+        elif ev == "empty":
+            self._osd("Nothing was recorded", "", 1.6, (200, 200, 200))
+        else:
+            self.osd.hide()
+            if ev in ("cancel", "timeout"):
+                self._osd("Recording discarded", "", 1.4, (200, 200, 200))
+        self.call(self._sync_hook)
+
+    def _apply_recorded(self, name, act, layer2):
+        key = "macros2" if layer2 else "macros"
+        self.store.profile.setdefault(key, {})[name] = act
+        self._sync_macros()
+        self._save_soon()
+        self.toast = {"t": time.time(), "text": f"Recorded macro saved to {name}"}
+
+    def toggle_record(self, armed=True):
+        s = self.store.data["settings"]
+        m = self.macros
+        if m._rec is not None:
+            m.rec_stop(trim=not armed)
+        elif not s.get("macro_keys"):
+            self._osd("Set up an M or T key first", "Macro Keys page: press the key once to teach it", 3, (255, 190, 60))
+        elif not s.get("macros_enabled", True):
+            self._osd("Macro keys are switched off", "", 2.5, (255, 190, 60))
+        else:
+            m.rec_start(armed=armed)
+        self.call(self._sync_hook)
+
+    def rpc_test_osd(self):
+        s = self.store.data["settings"]
+        self.osd.enabled = True
+        self.osd.show("Anansi Reloaded", "This is how popups look", 2.2, self._accent())
+        return True
+
+    def rpc_record_toggle(self):
+        self.call(self.toggle_record, True)
+        return True
+
+    def rpc_chatter(self):
+        return {"counts": dict(self.keys.chatter), "ms": self.keys.chatter_ms}
+
+    def rpc_reset_chatter(self):
+        self.keys.chatter.clear()
+        return True
+
     def _check_learned(self):
         """Store a macro key the hook just learned."""
         ev = self.macros.learned_event
@@ -473,13 +631,15 @@ class Service:
                 del mk[n]
             mk[ev[0]] = ev[1]
             self._save_soon()
+            self.call(self._sync_macros)
             self.call(self._sync_hook)
 
     def rpc_macro_state(self):
         self._check_learned()
         m = self.macros
         return {"keys": list(MC.MACRO_KEYS), "learned": self.store.data["settings"].get("macro_keys", {}),
-                "binds": self.store.profile.get("macros", {}), "enabled": m.enabled,
+                "binds": self.store.profile.get("macros", {}), "binds2": self.store.profile.get("macros2", {}),
+                "layer_key": self.store.profile.get("layer_key"), "enabled": m.enabled,
                 "profile": self.store.data["active"], "profiles": list(self.store.data["profiles"])}
 
     def rpc_learn_macro_key(self, name):
@@ -501,11 +661,23 @@ class Service:
         self._save_soon()
         return True
 
-    def rpc_set_macro(self, name, action):
+    def rpc_set_layer_key(self, name):
+        if name and name not in MC.MACRO_KEYS:
+            return False
+        if name:
+            self.store.profile["layer_key"] = name
+        else:
+            self.store.profile.pop("layer_key", None)
+        self._sync_macros()
+        self.call(self._sync_hook)
+        self._save_soon()
+        return True
+
+    def rpc_set_macro(self, name, action, layer=1):
         if name not in MC.MACRO_KEYS:
             return False
         act = MC.clean_action(action)
-        binds = self.store.profile.setdefault("macros", {})
+        binds = self.store.profile.setdefault("macros2" if int(layer) == 2 else "macros", {})
         if act:
             binds[name] = act
         else:
@@ -607,6 +779,8 @@ class Service:
                     self._set_pause()
                 elif wp == TIMER_SAVE:
                     self._save_heat()
+                elif wp == TIMER_AIR:
+                    self._poll_air()
                 return 0
             if msg == self._shellmsg and wp == HSHELL_FLASH:
                 self._on_flash(lp)
@@ -638,9 +812,10 @@ class Service:
             user32.RegisterHotKey(self.hwnd, HK_NEXT, m, 0x22)
             user32.RegisterHotKey(self.hwnd, HK_LIGHTS, m, 0x23)
             user32.RegisterHotKey(self.hwnd, HK_GAMING, m, 0x24)
+            user32.RegisterHotKey(self.hwnd, HK_RECORD, m, 0x2D)
             self._hotkeys = True
         elif not want_hk and self._hotkeys:
-            for i in (HK_PREV, HK_NEXT, HK_LIGHTS, HK_GAMING):
+            for i in (HK_PREV, HK_NEXT, HK_LIGHTS, HK_GAMING, HK_RECORD):
                 user32.UnregisterHotKey(self.hwnd, i)
             self._hotkeys = False
         want_fg = bool(self.store.data.get("auto_switch"))
@@ -657,6 +832,14 @@ class Service:
         self._sync_night()
         self._sync_macros()
         self._sync_gaming()
+        self.osd.enabled = bool(s.get("osd", True))
+        self.osd.pos = "top" if s.get("osd_pos") == "top" else "bottom"
+        self.keys.chatter_ms = max(0, min(100, int(s.get("chatter_ms") or 0)))
+        if s.get("onair"):
+            user32.SetTimer(self.hwnd, TIMER_AIR, 2000, None)
+        else:
+            user32.KillTimer(self.hwnd, TIMER_AIR)
+            self._air, self.engine.onair = False, None
         if s.get("idle_minutes"):
             user32.SetTimer(self.hwnd, TIMER_IDLE, 5000, None)
         else:
@@ -676,6 +859,8 @@ class Service:
             self._toast("Lights off" if self.lights_off else "Lights on")
         elif hk == HK_GAMING:
             self.toggle_gaming()
+        elif hk == HK_RECORD:
+            self.toggle_record(False)
 
     def _fullscreen_app(self):
         fg = user32.GetForegroundWindow()
@@ -711,7 +896,7 @@ class Service:
 
     def _toast(self, text):
         self.toast = {"t": time.time(), "text": text}
-        if not self.ui_open:
+        if not self.ui_open and not self._osd(text):
             self.notify(text)
 
     def _on_foreground(self, hook, event, hwnd, obj, child, thread, ms):
@@ -727,6 +912,7 @@ class Service:
             self._apply_profile()
             self._save_soon()
             self.toast = {"t": time.time(), "text": f"Switched to {target}" + (f" for {exe}" if match else "")}
+            self._osd(f"Profile: {target}", f"Switched for {exe}" if match else "")
 
     # -------------------------------------------------- tray
     def _tray_add(self):
@@ -778,6 +964,8 @@ class Service:
                            "Gaming mode\tCtrl+Alt+Home")
         if d["settings"].get("macro_keys"):
             user32.AppendMenuW(m, MF_STRING | (MF_CHECKED if d["settings"].get("macros_enabled", True) else 0), CMD_MACROS, "Macro keys")
+            user32.AppendMenuW(m, MF_STRING | (MF_CHECKED if self.macros._rec is not None else 0), CMD_RECORD,
+                               "Record a macro\tCtrl+Alt+Insert")
         if self.macros.running():
             user32.AppendMenuW(m, MF_STRING, CMD_STOPMAC, "Stop running macros")
         user32.AppendMenuW(m, MF_SEPARATOR, 0, None)
@@ -797,6 +985,8 @@ class Service:
             self._set_pause()
         elif cmd == CMD_GAMING:
             self.toggle_gaming()
+        elif cmd == CMD_RECORD:
+            self.toggle_record(True)
         elif cmd == CMD_MACROS:
             self.rpc_set_setting("macros_enabled", not self.store.data["settings"].get("macros_enabled", True))
         elif cmd == CMD_STOPMAC:
@@ -939,7 +1129,8 @@ class Service:
             "rollover": self.keys.max_rollover,
             "audio": {"ok": a.ok, "err": a.error, "level": a.level, "beat": a.beat, "bands": a.bands},
             "writes": self.dev.writes, "toast": toast, "status": e.fx_status, "active": self.store.data["active"], "effect": e.effect,
-            "gaming": e.gaming,
+            "gaming": e.gaming, "layer": self.macros.layer_down, "rec": self.macros._rec is not None,
+            "timers": {n: round(t["end"] - time.time(), 1) for n, t in self.timers.items()},
         }
 
     def rpc_heat(self):
@@ -1212,8 +1403,16 @@ class Service:
             value = {str(k).lower(): str(v) for k, v in dict(value).items()}
         if key in ("night_start", "night_end", "night_dim", "night_warm"):
             value = float(value)
-        if key == "macro_keys":
-            return False                  # learned through rpc_learn_macro_key only
+        if key in ("macro_keys", "counters"):
+            return False                  # learned / counted by the app itself
+        if key == "chatter_ms":
+            value = max(0, min(100, int(value)))
+        if key == "osd_pos":
+            value = "top" if value == "top" else "bottom"
+        if key == "onair_style":
+            value = "solid" if value == "solid" else "pulse"
+        if key == "onair_color":
+            value = str(value) if re.fullmatch(r"#[0-9a-fA-F]{6}", str(value)) else "#ff1a1a"
         sets[key] = value
         if key in ("gamma", "fps"):
             self.engine.configure(**{key: value})

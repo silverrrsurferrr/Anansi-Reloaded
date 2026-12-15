@@ -31,6 +31,8 @@ user32.GetKeyState.restype = ctypes.c_short
 user32.UnhookWindowsHookEx.argtypes = (W.HHOOK,)
 user32.PostThreadMessageW.argtypes = (W.DWORD, W.UINT, W.WPARAM, W.LPARAM)
 kernel32.GetModuleHandleW.restype = W.HMODULE
+CHATTER_SEEN_MS = 30           # with the filter off, a re-press this soon is counted as a possible bounce
+NOT_CHATTER = {16, 17, 18, 20, 91, 92, 144, 145, 160, 161, 162, 163, 164, 165}   # modifiers and lock keys
 
 
 class KeyHook:
@@ -48,6 +50,11 @@ class KeyHook:
         self._proc = HOOKPROC(self._cb)
         self.interceptor = None    # fn(kid, down) -> macro key name to swallow, or None
         self.gaming = None         # gaming mode: {"win", "alttab", "altf4"} while on
+        self.chatter_ms = 0        # chatter filter: drop a press this soon after the same key's release
+        self.chatter = collections.Counter()   # key -> bounces dropped (or, filter off, seen)
+        self._down = set()         # real keys held right now, as the filter sees them
+        self._up_t = {}            # key -> when it was last released
+        self._dropped = set()      # bounces whose press was dropped, so their release is too
         self._blocked = set()      # keys whose press gaming mode swallowed
         self._passed = set()       # keys it could have blocked but Windows saw go down
         self._thread = None
@@ -75,6 +82,8 @@ class KeyHook:
         self.pressed.clear()
         self._blocked.clear()
         self._passed.clear()
+        self._down.clear()
+        self._dropped.clear()
 
     def _run(self):
         self._tid = kernel32.GetCurrentThreadId()
@@ -96,6 +105,8 @@ class KeyHook:
                 return user32.CallNextHookEx(None, code, wp, lp)
             kid = f"{k.vkCode}:{1 if k.flags & 1 else 0}"
             down = wp in (WM_KEYDOWN, WM_SYSKEYDOWN)
+            if self.bounce(k.vkCode, kid, down):
+                return 1
             icpt = self.interceptor
             if icpt is not None:
                 try:
@@ -128,8 +139,37 @@ class KeyHook:
                 self.events.append((self.seq, kid, False))
         return user32.CallNextHookEx(None, code, wp, lp)
 
+    def bounce(self, vk, kid, down):
+        """Switch chatter: a worn switch can register one press as two, a few milliseconds
+        apart. A press this soon after the same key's release is counted and, when the
+        filter is on, dropped together with its release. Modifiers are left alone."""
+        if vk in NOT_CHATTER:
+            return False
+        now = time.perf_counter()
+        if down:
+            if kid in self._dropped:
+                return True                         # auto-repeat of a dropped bounce
+            if kid in self._down:
+                return False                        # auto-repeat of a real press
+            gap = (now - self._up_t.get(kid, -1.0)) * 1000
+            if gap < (self.chatter_ms or CHATTER_SEEN_MS):
+                self.chatter[kid] += 1
+                if self.chatter_ms:
+                    self._dropped.add(kid)
+                    return True
+            self._down.add(kid)
+            return False
+        self._up_t[kid] = now
+        if kid in self._dropped:
+            self._dropped.discard(kid)
+            return True
+        self._down.discard(kid)
+        return False
+
     def forget(self):
         """Drop what is thought to be down: releases can go unseen (lock screen, hook off)."""
+        self._down.clear()
+        self._dropped.clear()
         self.pressed.clear()
         self._blocked.clear()
         self._passed.clear()
@@ -177,6 +217,41 @@ class KeyHook:
 
     def since(self, seq):
         return [e for e in self.events if e[0] > seq]
+
+
+def mic_users():
+    """Names of the apps using the microphone right now, from the privacy log Windows keeps
+    (the same record behind the orange mic dot). Reads the registry only; hears nothing."""
+    import winreg
+    base = r"Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone"
+    found = []
+    for sub in ("", "\\NonPackaged"):
+        try:
+            root = winreg.OpenKey(winreg.HKEY_CURRENT_USER, base + sub)
+        except OSError:
+            continue
+        with root:
+            i = 0
+            while True:
+                try:
+                    name = winreg.EnumKey(root, i)
+                except OSError:
+                    break
+                i += 1
+                if name == "NonPackaged":
+                    continue
+                try:
+                    with winreg.OpenKey(root, name) as k:
+                        start = winreg.QueryValueEx(k, "LastUsedTimeStart")[0]
+                        stop = winreg.QueryValueEx(k, "LastUsedTimeStop")[0]
+                except OSError:
+                    continue
+                if start and not stop:
+                    app = name.replace("#", "\\").split("\\")[-1] if sub else name.split("_")[0].split(".")[-1]
+                    app = app[:-4] if app.lower().endswith(".exe") else app
+                    if app and app.lower() not in ("anansi-reloaded", "anansi reloaded", "python", "pythonw"):
+                        found.append(app)
+    return sorted(set(found))
 
 
 def lock_states():

@@ -22,6 +22,8 @@ straight through the hook and can never trigger another macro.
 import ctypes
 import os
 import queue
+import random
+import re
 import threading
 import time
 from ctypes import wintypes as W
@@ -80,6 +82,9 @@ VK_ONLY = set(MEDIA.values()) | set(range(0xA6, 0xB8))
 # modifiers, Win/Menu, keypad divide. Without the flag they would come out as keypad keys.
 EXT_VK = {0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28, 0x2C, 0x2D, 0x2E, 0x5B, 0x5C, 0x5D, 0x6F, 0x90, 0xA3, 0xA5}
 MAX_STEPS, MAX_DELAY_MS, MAX_TEXT = 400, 10000, 2000
+MAX_TIMER, MAX_TYPED = 3600, 6000
+LAYER_ACT = {"type": "layer", "takeover": True}   # what a layer key "does": hold the second layer
+CHORD_VK = {17, 162, 163, 18, 164, 165, 45}       # Ctrl, Alt and Insert: the stop chord for recording
 
 
 class KEYBDINPUT(ctypes.Structure):
@@ -138,6 +143,67 @@ def send_keys(events):
     arr = (INPUT * len(events))(*[_mouse_input(c, up) if isinstance(c, str) else _key_input(c, up, ext)
                                   for c, up, ext in events])
     user32.SendInput(len(events), arr, ctypes.sizeof(INPUT))
+
+
+TOKEN = re.compile(r"\{(date|time|datetime|weekday|clipboard|counter(?::([^{}|:]{1,24}))?|random:([^{}]{1,600}))\}",
+                   re.I)
+
+
+def clipboard_text():
+    """The text on the clipboard, or ''."""
+    cf = 13                                                        # CF_UNICODETEXT
+    user32.OpenClipboard.argtypes = (ctypes.c_void_p,)
+    user32.GetClipboardData.restype = ctypes.c_void_p
+    user32.GetClipboardData.argtypes = (W.UINT,)
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.GlobalLock.restype = ctypes.c_void_p
+    k32.GlobalLock.argtypes = (ctypes.c_void_p,)
+    k32.GlobalUnlock.argtypes = (ctypes.c_void_p,)
+    for _ in range(8):                                             # another program may hold it briefly
+        if user32.OpenClipboard(None):
+            break
+        time.sleep(0.02)
+    else:
+        return ""
+    try:
+        h = user32.GetClipboardData(cf)
+        p = h and k32.GlobalLock(h)
+        if not p:
+            return ""
+        try:
+            return ctypes.wstring_at(p)[:MAX_TYPED]
+        finally:
+            k32.GlobalUnlock(h)
+    finally:
+        user32.CloseClipboard()
+
+
+def expand_text(text, counters=None, changed=None):
+    """Fill in the {tokens} of a text action just before it is typed:
+    {date} {time} {datetime} {weekday} {clipboard} {counter} {counter:name} {random:a|b|c}."""
+    counters = counters if counters is not None else {}
+
+    def sub(m):
+        t = m.group(1).lower()
+        if t == "date":
+            return time.strftime("%Y-%m-%d")
+        if t == "time":
+            return time.strftime("%H:%M")
+        if t == "datetime":
+            return time.strftime("%Y-%m-%d %H:%M")
+        if t == "weekday":
+            return time.strftime("%A")
+        if t == "clipboard":
+            return clipboard_text()
+        if t.startswith("counter"):
+            name = (m.group(2) or "counter").strip().lower()
+            counters[name] = int(counters.get(name, 0)) + 1
+            if changed:
+                changed()
+            return str(counters[name])
+        opts = [o for o in m.group(3).split("|") if o != ""]
+        return random.choice(opts) if opts else ""
+    return TOKEN.sub(sub, text)[:MAX_TYPED]
 
 
 def type_text(text):
@@ -207,6 +273,14 @@ def clean_action(a):
                 "count": max(1, min(99, int(a.get("count", 1)))),
                 "timing": a.get("timing") if a.get("timing") in ("recorded", "fixed", "none") else "recorded",
                 "delay": max(0, min(MAX_DELAY_MS, int(a.get("delay", 30))))}
+    if t == "timer":
+        try:
+            secs = int(a.get("seconds", 30))
+        except (TypeError, ValueError):
+            secs = 30
+        return {"type": "timer", "seconds": max(1, min(MAX_TIMER, secs)), "label": str(a.get("label", ""))[:30].strip(),
+                "popup": bool(a.get("popup", True)), "sound": bool(a.get("sound", False)),
+                "again": "cancel" if a.get("again") == "cancel" else "restart"}
     if t == "launch":
         tgt = str(a.get("target", "")).strip()[:1000]
         return {"type": "launch", "target": tgt} if tgt else None
@@ -252,18 +326,36 @@ class Macros:
         self._engaged = None       # {"name", "mods", "act"} while one is held down
         self._loopheld = {}        # name -> keys a running macro has down
         self._lost = {}            # keys let go while locked, to let go again at unlock
+        self.binds2 = {}           # the second layer: what each key does while the layer key is held
+        self.layer_key = None      # "T7": the key that holds the second layer
+        self.layer_down = False
+        self.on_layer = None       # fn(bool)
+        self.on_timer = None       # fn(name, action): a timer key was pressed
+        self.on_rec = None         # fn(event, data): recording progress, for the popups
+        self.on_recorded = None    # fn(name, action, layer2): a recorded macro is ready to store
+        self.counters = {}         # {counter} values in text actions
+        self.on_counter = None
+        self._rec = None           # macro being recorded on the fly
+        self._await = None         # a finished recording waiting for a key to be saved to
         self._q = queue.Queue()
         threading.Thread(target=self._worker, daemon=True, name="macros").start()
 
     # -------------------------------------------------------------- config
-    def configure(self, learned_by_name, binds, enabled=True):
-        old = self.binds
+    def configure(self, learned_by_name, binds, enabled=True, binds2=None, layer_key=None):
+        old, old2 = self.binds, self.binds2
         self.learned = {code: name for name, code in (learned_by_name or {}).items() if name in MACRO_KEYS and code}
         # A shortcut that only repeats what the key sends is left alone: the real keystroke
         # works everywhere, a simulated one doesn't.
         codes = {name: code for code, name in self.learned.items()}
-        self.binds = {n: a for n, a in (binds or {}).items()
-                      if n in MACRO_KEYS and a and not (n in codes and same_as_trigger(a, codes[n]))}
+        layer_key = layer_key if layer_key in codes else None
+
+        def keep(src):
+            return {n: a for n, a in (src or {}).items()
+                    if n in MACRO_KEYS and a and n != layer_key and not (n in codes and same_as_trigger(a, codes[n]))}
+        self.binds, self.binds2 = keep(binds), keep(binds2)
+        if layer_key != self.layer_key or not enabled:
+            self.layer_key = layer_key
+            self._set_layer(False)
         keytrig, chords = {}, {}
         for code, name in self.learned.items():
             mods, key = parse_code(code)
@@ -276,7 +368,7 @@ class Macros:
         # Anything started by an action that changed, or by any action once macro keys are
         # off, is stopped and its keys released.
         for name in MACRO_KEYS:
-            if not enabled or old.get(name) != self.binds.get(name):
+            if not enabled or old.get(name) != self.binds.get(name) or old2.get(name) != self.binds2.get(name):
                 if name in self._loops or name in self._holding or name in self._pressed:
                     self.stop(name)
 
@@ -292,6 +384,10 @@ class Macros:
         with self._chord_lock:
             self._engaged, self._tap = None, None
             self._mods.clear()
+        self._set_layer(False)
+        if self._rec is not None or self._await:
+            self._rec, self._await = None, None
+            self._rec_event("cancel")
         self.stop()
         self._held.clear()
         self._through.clear()
@@ -304,9 +400,113 @@ class Macros:
 
     def active(self):
         """Whether the keyboard hook is needed for macros right now."""
-        if self.learning:
+        if self.learning or self._rec is not None or self._await:
             return True
-        return self.enabled and any(self.binds.get(n) for n in self.learned.values())
+        return self.enabled and (bool(self.layer_key) or
+                                 any(self.binds.get(n) or self.binds2.get(n) for n in self.learned.values()))
+
+    def _bind(self, name):
+        """What a key does right now: its second-layer action while the layer key is held."""
+        return (self.binds2 if self.layer_down else self.binds).get(name)
+
+    def _chord_act(self, name):
+        return LAYER_ACT if name == self.layer_key else self._bind(name)
+
+    def _set_layer(self, on):
+        if self.layer_down != on:
+            self.layer_down = on
+            if self.on_layer:
+                try:
+                    self.on_layer(on)
+                except Exception:
+                    pass
+
+    def _rec_event(self, ev, data=None):
+        if self.on_rec:
+            try:
+                self.on_rec(ev, data)
+            except Exception:
+                pass
+
+    # ---- recording on the fly: a hotkey starts it, the same chord stops it, then the
+    # next press of a macro key stores it there
+    def rec_start(self, armed=True):
+        if self._rec is not None:
+            return
+        self._await = None
+        self._rec = {"steps": [], "down": set(), "mods": set(), "last": None, "armed": armed}
+        self._rec_event("start")
+
+    def rec_stop(self, trim=False):
+        r, self._rec = self._rec, None
+        if r is None:
+            return 0
+        steps = r["steps"]
+        while trim and steps and steps[-1]["vk"] in CHORD_VK:     # the stop chord's own keys
+            steps.pop()
+        open_ = {}
+        for s in steps:
+            if s["up"]:
+                open_.pop((s["vk"], s["ext"]), None)
+            else:
+                open_[(s["vk"], s["ext"])] = s
+        for (vk, ext) in reversed(list(open_)):                    # never leave a key down in the macro
+            steps.append({"vk": vk, "ext": ext, "up": True, "ms": 0})
+        with self._chord_lock:
+            self._mods.clear()
+            self._tap = None
+        n = sum(1 for s in steps if not s["up"])
+        if n:
+            self._await = {"steps": steps, "until": time.time() + 20}
+            self._rec_event("stop", n)
+        else:
+            self._rec_event("empty")
+        return n
+
+    def rec_cancel(self):
+        had = self._rec is not None or bool(self._await)
+        self._rec, self._await = None, None
+        if had:
+            self._rec_event("cancel")
+
+    def _record(self, kid, vk, down, now):
+        """One keystroke while recording. Returns a name to swallow it, or None to let it pass."""
+        r = self._rec
+        if vk in (17, 162, 163):
+            r["mods"].add("c") if down else r["mods"].discard("c")
+        if vk in (18, 164, 165):
+            r["mods"].add("a") if down else r["mods"].discard("a")
+        if vk == 45 and not down:
+            r["armed"] = True                       # the start chord's Insert key has come up
+        if down:
+            if kid in r["down"]:
+                return "REC"                        # auto-repeat
+            if vk == 27:
+                self.rec_cancel()
+                return "REC"
+            if vk == 45 and r["armed"] and {"c", "a"} <= r["mods"]:
+                self.rec_stop(trim=True)
+                return "REC"
+            if len(r["steps"]) >= MAX_STEPS:
+                self.rec_stop()
+                return "REC"
+            r["down"].add(kid)
+        elif kid in r["down"]:
+            r["down"].discard(kid)
+        else:
+            return None                             # the release of a key pressed before recording began
+        ms = 0 if r["last"] is None else max(0, min(MAX_DELAY_MS, int((now - r["last"]) * 1000)))
+        r["last"] = now
+        r["steps"].append({"vk": vk, "ext": kid.endswith(":1"), "up": not down, "ms": ms})
+        return "REC"
+
+    def _save_recorded(self, name):
+        steps, self._await = self._await["steps"], None
+        act = clean_action({"type": "macro", "steps": steps, "repeat": "once", "count": 1,
+                            "timing": "recorded", "delay": 30})
+        if act and self.on_recorded:
+            self.on_recorded(name, act, self.layer_down)
+            self._rec_event("saved", name)
 
     def learn(self, name):
         self.learning = name if name in MACRO_KEYS else None
@@ -315,8 +515,18 @@ class Macros:
 
     # -------------------------------------------------------------- hook side
     def intercept(self, kid, down):
-        is_mod = int(kid.split(":")[0]) in MOD_VK
+        vk = int(kid.split(":")[0])
+        is_mod = vk in MOD_VK
         now = time.time()
+        if self._rec is not None:
+            return self._record(kid, vk, down, now)
+        if self._await:
+            if now > self._await["until"]:
+                self._await = None
+                self._rec_event("timeout")
+            elif down and vk == 27:
+                self._await = None
+                self._rec_event("cancel")
         if is_mod:
             r = self._track_mods(kid, down, now)
         elif down:
@@ -348,6 +558,8 @@ class Macros:
                 self._held.discard(held)
                 self._keyname.pop(kid, None)
                 self._queue(held, False, self._pressed.pop(held, None))
+                if held == self.layer_key:
+                    self._set_layer(False)
             return held
         if not down and kid in self._swallow_up:
             self._swallow_up.discard(kid)
@@ -367,7 +579,19 @@ class Macros:
                 return None
         if not self.enabled:
             return None
-        act = self.binds.get(name)
+        if down and self._await and name != self.layer_key:
+            self._swallow_up.add(kid)               # this press stores the recording here
+            self._save_recorded(name)
+            return name
+        if name == self.layer_key:
+            if not down:
+                return None
+            self._set_layer(True)
+            self._held.add(name)
+            self._pressed[name] = LAYER_ACT
+            self.fired = (name, now)
+            return name
+        act = self._bind(name)
         if not act:
             if not down:
                 self._keyname.pop(kid, None)
@@ -402,7 +626,7 @@ class Macros:
         self.learning_done = name
         self.learned = {c: n for c, n in self.learned.items() if n != name and c != code}
         self.learned[code] = name
-        self.configure({n: c for c, n in self.learned.items()}, self.binds, self.enabled)
+        self.configure({n: c for c, n in self.learned.items()}, self.binds, self.enabled, self.binds2, self.layer_key)
         self.learned_event = (name, code, now)
         if not is_mod:
             self._swallow_up.add(kid)
@@ -428,7 +652,7 @@ class Macros:
             return
         mods = frozenset(self._mods)
         name = self._chords.get(mods)
-        act = name and self.binds.get(name)
+        act = name and self._chord_act(name)
         if act and act.get("takeover"):
             self._timer = threading.Timer(HOLD_AFTER, self._engage, (name, mods, act, self._tap))
             self._timer.daemon = True
@@ -438,9 +662,11 @@ class Macros:
         """The trigger has been held alone: let its modifiers go and hold the action down."""
         with self._chord_lock:
             if (self._tap is not tap or not tap["clean"] or frozenset(self._mods) != mods
-                    or self.binds.get(name) is not act
+                    or self._chord_act(name) is not act
                     or _mouse_clicked(0x0001)):        # clicked since; held from before is fine
                 return
+            if act is LAYER_ACT:
+                self._set_layer(True)
             act = {**act, "hold": True}
             self._engaged = {"name": name, "mods": set(mods), "act": act}
             self._tap = None
@@ -463,6 +689,8 @@ class Macros:
                     if e["act"]:
                         self._queue(e["name"], False, e["act"])
                         e["act"] = None
+                    if e["name"] == self.layer_key:
+                        self._set_layer(False)
                     if not e["mods"]:
                         self._engaged = None
                 return e["name"]
@@ -488,15 +716,18 @@ class Macros:
             return None
         peak = frozenset(tap["peak"])
         name = self._chords.get(peak)
-        act = name and self.enabled and self.binds.get(name)
+        act = name and self.enabled and name != self.layer_key and self._bind(name)
+        saving = bool(name and self.enabled and self._await and name != self.layer_key)
         swallow = None
-        if act and int(kid.split(":")[0]) in MASK_VK:
+        if (act or saving) and int(kid.split(":")[0]) in MASK_VK:
             vk, ext = int(kid.split(":")[0]), kid.endswith(":1")
             send_keys([(VK_MASK, False, False), (VK_MASK, True, False), (vk, True, ext)])
             swallow = name
         if not self._mods:
             self._tap = None
-            if act and now - tap["t"] <= TAP_MAX and not _mouse_clicked():
+            if saving and now - tap["t"] <= TAP_MAX and not _mouse_clicked():
+                self._save_recorded(name)
+            elif act and now - tap["t"] <= TAP_MAX and not _mouse_clicked():
                 self.fired = (name, now)
                 if self.note:
                     self.note(name, True, now)
@@ -507,7 +738,7 @@ class Macros:
 
     # -------------------------------------------------------------- running
     def test(self, name):
-        act = self.binds.get(name)
+        act = self._bind(name)
         if act:
             self._queue(name, True, act)
             self._queue(name, False, act)
@@ -553,6 +784,8 @@ class Macros:
                 send_keys([(VK_MASK, False, False), (VK_MASK, True, False)])
             send_keys([(vk, True, ext) for vk, ext in vks])
             return
+        if t == "layer":
+            return
         if t in ("keys", "mouse"):
             if t == "keys":
                 ks = [(k["vk"], k["ext"]) for k in act["keys"]]
@@ -586,8 +819,11 @@ class Macros:
             return
         if not down:
             return
-        if t == "text":
-            type_text(act["text"])
+        if t == "timer":
+            if self.on_timer:
+                self.on_timer(name, act)
+        elif t == "text":
+            type_text(expand_text(act["text"], self.counters, self.on_counter))
         elif t == "media":
             vk = MEDIA[act["what"]]
             send_keys([(vk, False, True), (vk, True, True)])

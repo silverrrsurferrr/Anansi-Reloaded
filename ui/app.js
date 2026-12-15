@@ -430,7 +430,31 @@ function buildSettings() {
   $('#ndim').value = S.settings.night_dim; $('#nwarm').value = S.settings.night_warm; paintNight();
   paintNotify();
   paintGaming();
+  paintExtras();
 }
+/* popups, on-air light, chatter filter */
+function paintExtras() {
+  $('#osdpos').value = S.settings.osd_pos || 'bottom';
+  $('#airstyle').value = S.settings.onair_style || 'pulse';
+  notifyBtn($('#aircolor'), S.settings.onair_color || '#ff1a1a', c => { S.settings.onair_color = c; api.set_setting('onair_color', c); });
+  $('#chat').value = S.settings.chatter_ms || 0;
+  paintChat();
+  paintChatList();
+}
+function paintChat() { const v = +$('#chat').value; $('#chat').style.setProperty('--p', v + '%'); $('#chatv').textContent = v ? `${v} ms` : 'Off'; }
+async function paintChatList() {
+  const r = await api.chatter();
+  if (!r) return;
+  const rows = Object.entries(r.counts || {}).sort((a, b) => b[1] - a[1]).slice(0, 12);
+  $('#chatlist').innerHTML = rows.length ? rows.map(([id, n]) => { const [vk, ext] = id.split(':'); return `<span>${esc(MAC.vkName(+vk, ext === '1'))}<b>${n}</b></span>`; }).join('')
+    : '<div class="hint">No doubled-up keys seen yet.</div>';
+}
+$('#chat').oninput = paintChat;
+$('#chat').onchange = () => { S.settings.chatter_ms = +$('#chat').value; api.set_setting('chatter_ms', S.settings.chatter_ms); };
+$('#chatreset').onclick = async () => { await api.reset_chatter(); paintChatList(); };
+$('#osdpos').onchange = () => { S.settings.osd_pos = $('#osdpos').value; api.set_setting('osd_pos', S.settings.osd_pos); };
+$('#airstyle').onchange = () => { S.settings.onair_style = $('#airstyle').value; api.set_setting('onair_style', S.settings.onair_style); };
+$('#osdtest').onclick = () => api.test_osd();
 /* gaming mode (part of the active profile) */
 function paintGaming() {
   const g = S.profile.gaming || {on: false, win: true, alttab: false, altf4: false};

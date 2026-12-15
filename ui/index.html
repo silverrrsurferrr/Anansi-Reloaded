@@ -255,6 +255,19 @@
                 <div class="row"><select class="selbox" id="naddsel"><option value="">Add an open app…</option></select><button class="btn sm ghost" id="nbrowse">Browse…</button></div>
                 <div class="applist" id="napps"></div></div>
             </div>
+            <div class="card s6"><h2>Popups &amp; Extras</h2>
+              <div class="opt"><div class="k">On-screen popups<small>A small message at the edge of your screen for profile changes, macro layers, timers and recording, so you know what happened without opening this window. Never takes focus or blocks clicks.</small></div><label class="toggle"><input type="checkbox" data-set="osd"><span class="sw"></span></label></div>
+              <div class="opt"><div class="k">Popup position</div><div class="row"><select class="selbox" id="osdpos"><option value="bottom">Bottom</option><option value="top">Top</option></select><button class="btn sm" id="osdtest">Test</button></div></div>
+              <div class="opt"><div class="k">“On air” light<small>While any app is using your microphone (a call, a stream, a recording) the keyboard turns this colour, so you never talk while muted by mistake or get caught live. Read from the same Windows privacy record that shows the microphone dot.</small></div><label class="toggle"><input type="checkbox" data-set="onair"><span class="sw"></span></label></div>
+              <div class="opt"><div class="k">On-air colour and style</div><div class="row"><button class="cbtn" id="aircolor" data-picker><i></i><span></span></button><select class="selbox" id="airstyle"><option value="pulse">Slow pulse</option><option value="solid">Solid</option></select></div></div>
+              <div class="opt"><div class="k">Popup when it starts and stops</div><label class="toggle"><input type="checkbox" data-set="onair_popup"><span class="sw"></span></label></div>
+            </div>
+            <div class="card s6"><h2>Chatter Filter</h2>
+              <p class="hint">A worn key switch can “bounce” and type a letter twice. This ignores a press that comes within a few milliseconds of the same key being let go. The list shows keys that doubled up while this window was open or the filter was on.</p>
+              <div class="opt col"><div class="row between"><div class="k">Ignore repeats faster than</div><span class="v" id="chatv">Off</span></div><input type="range" id="chat" min="0" max="100" step="5"></div>
+              <div class="chatlist" id="chatlist"></div>
+              <div class="row" style="margin-top:10px"><button class="btn sm ghost" id="chatreset">Clear the list</button></div>
+            </div>
           </div>
         </section>
       </div>

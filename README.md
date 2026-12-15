@@ -63,7 +63,8 @@ Give each of the Anansi's five macro keys and seven thumb keys its own job, with
 | --- | --- |
 | **Shortcut** | Any key or combination (Ctrl + Shift + M, F5, Alt + Tab…). Optional **hold mode** keeps it pressed while you hold the macro key, for movement, sprint or push-to-talk |
 | **Macro** | Record keys, mouse buttons and scrolling with their real timing, then edit the steps: reorder, delete, change a key or delay, or insert presses, clicks and pauses. Play it once, up to 99 times, **while held** or **toggled** on and off. Use the recorded timing, a fixed delay or full speed |
-| **Text** | Types a phrase, in any language, emoji included |
+| **Text** | Types a phrase, in any language, emoji included. **Smart text** fills in `{date}`, `{time}`, `{datetime}`, `{weekday}`, `{clipboard}`, `{counter}` (or `{counter:name}`, counted separately and remembered) and `{random:a\|b\|c}` each time it types |
+| **Timer** | A cooldown key: press it to start a countdown for a spell, grenade or break. The macro LED blinks while it runs (faster for the last 5 seconds), then the keyboard pulses green and a popup says it's ready. The Anansi has a single backlight colour, so it can't light one key. Optional beep, and pressing again can restart or cancel |
 | **Mouse** | Left, right, middle, double, back or forward click, or scroll. A button can stay held while you hold the key |
 | **Media** | Play/pause, next, previous, stop, volume up/down, mute |
 | **Launch** | Opens a program, shortcut, file, folder or website |
@@ -73,6 +74,8 @@ Give each of the Anansi's five macro keys and seven thumb keys its own job, with
 - **Set up in one press.** The macro keys don't have codes of their own: each sends whatever key is stored for it in the keyboard. Press a macro key once and the app learns it. If it shares its code with a real key (for example, keys you set in Synapse), the app tells you so.
 - **Thumb keys:** the T1–T7 keys usually send Ctrl, Shift and Alt combinations. A thumb key set up like that runs its action when you **tap** it (press and let go quickly, with no other key or click), and keeps working as a normal modifier when you hold it or use it in shortcuts like Ctrl + C. A shortcut or mouse button can instead be **held** while you hold the thumb key: switch that on per key. Because the keyboard sends the same signal for both, your real modifier then does the same when held on its own for a quarter of a second, so keep it to a game profile.
 - **Per profile:** macros belong to a profile, so linking a profile to a game gives you game-only macros.
+- **Layers:** pick one key as the **layer key** and hold it: every other key does its Layer 2 action while it is held (12 keys become 24). A key with no Layer 2 action works as normal.
+- **Record on the fly:** press <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>Insert</kbd> (global hotkeys on), or use the button or tray menu, type your keys, press the same shortcut to finish, then press the M or T key to store it there. <kbd>Esc</kbd> cancels.
 - Macro output is sent with game-friendly scan codes, never triggers another macro, and never leaves a key stuck down. Changing profile or quitting stops anything still running.
 - Pressed macro keys light up live in Key Lab and on the Macro Keys page.
 
@@ -95,7 +98,8 @@ Export your profiles from Synapse, then choose **Profiles → Import from Synaps
 Compared with Synapse 2 on the Anansi:
 
 - Remap ordinary keys (only M1 to M5 and T1 to T7 are programmable)
-- Record macros on the fly from the keyboard, or keep a shared macro library
+- Keep a shared macro library
+- Light a single key: the Anansi's backlight is one colour for the whole board
 - Control other Razer devices, or the microphone volume and mute
 - Sync profiles to the cloud
 - It may not work while a game or program **run as administrator** is in front: Windows stops ordinary apps
@@ -111,6 +115,9 @@ Compared with Synapse 2 on the Anansi:
 - **Night Shift:** dims and warms every effect at night, with smooth 30-minute fades
 - **Notification Flash:** a new message, incoming call, game invite or finished download makes the keyboard pulse over your current effect. Give each app its own colour, and it skips full-screen games and video.
 - **Lights off when the PC is locked** or after a chosen idle time
+- **On-air light:** while any app is using your microphone, the keyboard turns a colour you pick (red by default), solid or pulsing, with a popup. It reads the Windows privacy record that drives the microphone indicator and never listens to anything.
+- **On-screen popups:** small click-through messages for profile changes, layers, timers and recording, at the bottom or top of the screen.
+- **Chatter filter:** a worn switch that types a letter twice is ignored if it repeats within a few milliseconds (you pick how many), and the Settings page lists which keys have been doubling up. It is off by default; some anti-cheat systems dislike programs that filter keys, so leave it off in games that care.
 
 ### Built to be light
 - The settings window only exists while it's open. Close it and only a tiny native tray service keeps your lighting running.

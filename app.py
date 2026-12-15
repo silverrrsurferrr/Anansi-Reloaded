@@ -46,7 +46,7 @@ def run_ui():
     link = Link()
     REMOTE = ["get_state", "device_info", "frame", "heat", "reset_heat", "wants", "set_effect", "set_params",
               "set_brightness", "set_indicator", "set_gaming", "set_custom_colors", "save_onboard", "identify", "raw_command", "open_updater", "macro_state", "learn_macro_key", "cancel_learn",
-              "forget_macro_key", "set_macro", "test_macro", "stop_macros",
+              "forget_macro_key", "set_macro", "test_macro", "stop_macros", "set_layer_key", "record_toggle", "chatter", "reset_chatter", "test_osd",
               "update_state", "check_update", "install_update", "open_release",
               "read_onboard", "select_profile", "new_profile", "rename_profile", "delete_profile", "set_apps",
               "set_auto_switch", "set_setting", "close_synapse", "test_notify", "running_apps"]

@@ -319,6 +319,8 @@ class Engine:
         self.onboard = {"mode": "static", "color": RAZER, "brightness": 100}
         self.paused_reason = None
         self.override = None          # (rgb, until, style) e.g. a "find my keyboard" flash
+        self.onair = None             # (rgb, style): the on-air light, while the microphone is in use
+        self.timer_led = None         # perf_counter time until which the macro LED blinks for a running timer
         self._fx_led = {}             # LEDs an effect wants lit (indicator mode "fx")
         self._fx_fast = False         # a slow-paced effect asking for full frame rate right now
         self.fx_status = None         # short live status line (timers, breathing phase)
@@ -774,6 +776,18 @@ class Engine:
         k = 1 - (1 - n["dim"] / 100) * f
         return (c[0] * k, c[1] * (1 - 0.38 * w) * k, c[2] * (1 - 0.85 * w) * k)
 
+    def _cooldown_led(self):
+        """A running timer key blinks the macro LED, faster for its last five seconds."""
+        end = self.timer_led
+        if not end:
+            return None
+        now = time.perf_counter()
+        if now >= end:
+            self.timer_led = None
+            return None
+        period = 0.5 if end - now > 5 else 0.15
+        return (now % (2 * period)) < period
+
     def render_indicator(self, mode, t, lit, name=None):
         if mode == "fx":
             return bool(self._fx_led.get(name))
@@ -805,6 +819,8 @@ class Engine:
         otherwise seconds to sleep (woken early by any change or keypress)."""
         if self.override or time.perf_counter() < getattr(self, "_busy_until", 0):
             return None
+        if self.onair and self.onair[1] != "solid" and not self.paused_reason:
+            return None
         e = self.effect
         rate = EFFECTS[e].get("rate")
         if rate and not self.paused_reason:
@@ -817,6 +833,8 @@ class Engine:
             else:
                 return None
         wait = 2.0
+        if self.timer_led and not self.paused_reason:
+            wait = 0.07
         for m in (() if self.paused_reason else self.indicators.values()):
             if m == "beat" or (m == "sync" and e not in STILL):
                 return None
@@ -902,6 +920,9 @@ class Engine:
                     self.dev.set_brightness(255, led, A.NOSTORE)
             self._fx_fast = False
             raw = self.night_shift(self.render(t, dt))
+            if self.onair:
+                rgb, style = self.onair
+                raw = rgb if style == "solid" else scale(rgb, 0.3 + 0.7 * (0.5 - 0.5 * math.cos(t * 2 * math.pi / 2.4)))
             if self.override:
                 now = time.perf_counter()
                 rgb, until, style, secs = self.override
@@ -947,7 +968,8 @@ class Engine:
                     self._sent = out
             lit = max(out) > 60
             for name, led in (("macro", A.LED_MACRO), ("game", A.LED_GAME)):
-                on = False if self.paused_reason else (name == "game" and self.gaming) or \
+                cd = self._cooldown_led() if name == "macro" else None
+                on = False if self.paused_reason else cd if cd is not None else (name == "game" and self.gaming) or \
                     self.render_indicator(self.indicators.get(name, "off"), t, lit, name)
                 self.led_state[name] = on
                 if self._sent_led.get(name) != on:

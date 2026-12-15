@@ -8,8 +8,10 @@ const MAC = (() => {
     ['macro', 'Macro', 'A recorded sequence'], ['mouse', 'Mouse', 'Click or scroll'], ['text', 'Text', 'Types a phrase'],
     ['media', 'Media', 'Play, skip, volume'], ['launch', 'Launch', 'An app, file or website'],
     ['profile', 'Profile', 'Switch lighting profile'], ['lights', 'Lighting', 'Effects and brightness'],
-    ['disable', 'Disable', 'Does nothing'],
+    ['timer', 'Timer', 'Cooldown countdown'], ['disable', 'Disable', 'Does nothing'],
   ];
+  const TOKENS = [['{date}', 'Date'], ['{time}', 'Time'], ['{datetime}', 'Date + time'], ['{weekday}', 'Weekday'],
+    ['{clipboard}', 'Clipboard'], ['{counter}', 'Counter'], ['{random:gg|wp|nice}', 'Random pick']];
   const MEDIA = [['play', 'Play / Pause'], ['next', 'Next track'], ['prev', 'Previous track'], ['stop', 'Stop'],
     ['volup', 'Volume up'], ['voldown', 'Volume down'], ['mute', 'Mute']];
   const MOUSE = [['left', 'Left click'], ['right', 'Right click'], ['middle', 'Middle click'], ['double', 'Double click'],
@@ -64,6 +66,8 @@ const MAC = (() => {
   const isTap = code => !!code && parts(code).every(p => MODS.has(p.vk));
   const combo = keys => keys.map(k => vkName(k.vk, k.ext)).join(' + ');
 
+  let layer = 1;
+  const B = () => (layer === 2 ? st.binds2 : st.binds);
   let st = null, sel = 'M1', kb = null, home = null, learnT = 0, lastLearned = 0, lastFired = 0;
   const saveT = {};          // per key, so switching keys can't drop or misdirect a save
   let rec = null;            // macro recording in progress
@@ -81,6 +85,7 @@ const MAC = (() => {
       case 'mouse': return (a.hold ? 'Hold ' : '') + mouseName(a.what);
       case 'macro': return `Macro · ${pressCount(a.steps)} · ` +
         ({once: a.count > 1 ? `×${a.count}` : 'once', held: 'while held', toggle: 'toggle'})[a.repeat];
+      case 'timer': return `Timer · ${a.seconds >= 60 ? Math.floor(a.seconds / 60) + ' min' + (a.seconds % 60 ? ' ' + a.seconds % 60 + ' s' : '') : a.seconds + ' s'}${a.label ? ' · ' + a.label : ''}`;
       case 'text': return '“' + (a.text.length > 22 ? a.text.slice(0, 22) + '…' : a.text) + '”';
       case 'media': return MEDIA.find(m => m[0] === a.what)[1];
       case 'launch': return 'Open ' + a.target.split(/[\\/]/).filter(Boolean).pop();
@@ -143,23 +148,36 @@ const MAC = (() => {
     for (const k of KEYS) {
       kb.mark(k, 'sel', k === sel);
       kb.mark(k, 'tested', !!st.learned[k]);
-      kb.mark(k, 'bound', !!st.binds[k]);
+      kb.mark(k, 'bound', !!(st.binds[k] || st.binds2[k] || k === st.layer_key));
     }
     const row = k => {
-      const learned = st.learned[k], a = st.binds[k];
+      const learned = st.learned[k], isL = k === st.layer_key, a = isL ? {} : B()[k];
       return `<div class="mrow ${k === sel ? 'on' : ''}" data-k="${k}">
         <div class="mkey ${a ? 'bound' : ''}">${k}</div>
-        <div class="mtxt"><b>${esc(summary(a, k))}</b><small>${learned ? 'Sends ' + esc(codeName(learned)) : 'Not set up yet'}</small></div>
+        <div class="mtxt"><b>${isL ? 'Holds Layer 2' : esc(summary(a, k))}</b><small>${learned ? 'Sends ' + esc(codeName(learned)) : 'Not set up yet'}</small></div>
         <i class="mdot ${!learned ? 'off' : a ? 'on' : ''}"></i></div>`;
     };
-    $('#mlist').innerHTML = '<div class="mgrp">MACRO KEYS</div>' + MKEYS.map(row).join('') + '<div class="mgrp">THUMB KEYS</div>' + TKEYS.map(row).join('');
+    const layerBar = `<div class="mlayer"><button class="chip ${layer === 1 ? 'on' : ''}" data-ly="1">Layer 1</button>
+      <button class="chip ${layer === 2 ? 'on' : ''}" data-ly="2">Layer 2</button>
+      <select class="selbox" id="lykey" title="Hold this key to use Layer 2"><option value="">No layer key</option>${KEYS.filter(k => st.learned[k]).map(k => `<option value="${k}" ${k === st.layer_key ? 'selected' : ''}>Hold ${k} for Layer 2</option>`).join('')}</select>
+      <button class="btn sm" id="mrec">● Record a macro</button>
+      <small class="hint">Layer 2 gives every key a second job while the layer key is held. Record: type your keys, then press <span class="kbd">Ctrl</span>+<span class="kbd">Alt</span>+<span class="kbd">Insert</span> (with global hotkeys on) or use the button, then press the M or T key to save it.</small></div>`;
+    $('#mlist').innerHTML = layerBar + '<div class="mgrp">MACRO KEYS</div>' + MKEYS.map(row).join('') + '<div class="mgrp">THUMB KEYS</div>' + TKEYS.map(row).join('');
     $$('#mlist .mrow').forEach(r => r.onclick = () => pick(r.dataset.k));
+    $$('#mlist [data-ly]').forEach(b => b.onclick = () => {
+      layer = +b.dataset.ly;
+      for (const k of Object.keys(draft)) delete draft[k];
+      if (rec) stopRecording();
+      draw();
+    });
+    $('#lykey').onchange = async e => { await api.set_layer_key(e.target.value || null); st = await api.macro_state(); draw(); };
+    $('#mrec').onclick = async () => { await api.record_toggle(); toast('Recording: type your keys. Ctrl+Alt+Insert finishes, Esc cancels.', 'info', 3500); };
     refreshBadge();
   }
 
   function refreshBadge() {
     if (!st) return;
-    const n = KEYS.filter(k => st.binds[k] && st.learned[k]).length;
+    const n = KEYS.filter(k => (st.binds[k] || st.binds2[k] || k === st.layer_key) && st.learned[k]).length;
     const b = $('#macbadge'); b.textContent = n || ''; b.classList.toggle('show', n > 0 && st.enabled);
   }
 
@@ -183,7 +201,7 @@ const MAC = (() => {
     const nm = esc(codeName(learned)), tap = isTap(learned), multi = learned.includes('+');
     const id = !multi && KB.idOf(learned), clash = tap || multi || (id && !/^[MT]\d$/.test(id));
     const why = tap
-      ? `That's the same signal as your real <b>${nm}</b>, so ${sel} runs its action when it's <b>tapped</b>: pressed and let go quickly, with no other key or click. A quick tap of your real ${nm} on its own does the same. ${st.binds[sel] && st.binds[sel].takeover
+      ? `That's the same signal as your real <b>${nm}</b>, so ${sel} runs its action when it's <b>tapped</b>: pressed and let go quickly, with no other key or click. A quick tap of your real ${nm} on its own does the same. ${(B()[sel] && B()[sel].takeover) || st.layer_key === sel
         ? `Because <b>Hold</b> is on, holding your real ${nm} on its own does it too.`
         : 'Holding it, or using it in shortcuts like Ctrl + C, works as normal.'}`
       : `That's the same signal as your real <b>${nm}</b>${multi ? '' : ' key'}, so while ${sel} has an action, pressing ${multi ? 'that combination' : 'that key'} runs it too. The keyboard stores it this way (Razer Synapse can change it), and software can't tell the two apart. Keep these in a game profile so ${nm} works normally everywhere else.`;
@@ -208,9 +226,12 @@ const MAC = (() => {
   function drawEditor() {
     $('#mbadge').textContent = sel;
     $('#mname').textContent = kname(sel);
-    $('#msub').textContent = summary(st.binds[sel]);
+    const isLayerKey = st.layer_key === sel;
+    $('#msub').textContent = isLayerKey ? 'Holds Layer 2' : summary(B()[sel]) + (layer === 2 ? ' · Layer 2' : '');
+    $('#mname').textContent = kname(sel) + (layer === 2 ? ' · Layer 2' : '');
     drawLearn();
-    const a = st.binds[sel], type = (draft[sel] && draft[sel].type) || (a ? a.type : 'none');
+    $('#atypes').hidden = isLayerKey;
+    const a = isLayerKey ? null : B()[sel], type = (draft[sel] && draft[sel].type) || (a ? a.type : 'none');
     $('#atypes').innerHTML = TYPES.map(([t, n, d]) => `<button class="atype ${t === type ? 'on' : ''}" data-t="${t}"><b>${n}</b><small>${d}</small></button>`).join('');
     $$('#atypes .atype').forEach(b => b.onclick = () => {
       if (rec) stopRecording();
@@ -223,6 +244,7 @@ const MAC = (() => {
       else if (t === 'lights') save({type: 'lights', what: 'toggle'});
       else if (t === 'mouse') save({type: 'mouse', what: 'left'});
       else if (t === 'profile') save({type: 'profile', what: 'next'});
+      else if (t === 'timer') save({type: 'timer', seconds: 30, label: '', popup: true, sound: false, again: 'restart'});
       drawEditor();
     });
     $('#mtest').disabled = !a;
@@ -230,20 +252,21 @@ const MAC = (() => {
     const cur = a && a.type === type ? a : null, ed = $('#aedit');
     ed.innerHTML = '';
     if (grab) grab();
-    ({none: edNone, keys: edKeys, macro: edMacro, mouse: edMouse, text: edText, media: edMedia, launch: edLaunch,
+    if (isLayerKey) { ed.innerHTML = `<p class="aphint"><b>${sel}</b> is your layer key: hold it and every other key does its Layer 2 action. Pick “No layer key” in the list to give ${sel} its own action again.</p>`; return; }
+    ({none: edNone, timer: edTimer, keys: edKeys, macro: edMacro, mouse: edMouse, text: edText, media: edMedia, launch: edLaunch,
       profile: edProfile, lights: edLights, disable: edDisable})[type](ed, cur);
   }
 
   function save(action, quiet) {
-    const key = sel;
-    clearTimeout(saveT[key]);
-    saveT[key] = setTimeout(async () => {
-      const r = await api.set_macro(key, action);
-      if (r) st.binds[key] = r; else delete st.binds[key];
+    const key = sel, ly = layer, bs = ly === 2 ? st.binds2 : st.binds;
+    clearTimeout(saveT[key + ly]);
+    saveT[key + ly] = setTimeout(async () => {
+      const r = await api.set_macro(key, action, ly);
+      if (r) bs[key] = r; else delete bs[key];
       // a quiet save comes from an editor that is still being used: leave it as it is
       if (quiet) {
         drawList();
-        if (key === sel) { $('#msub').textContent = summary(st.binds[key]); $('#mtest').disabled = !st.binds[key]; }
+        if (key === sel && ly === layer) { $('#msub').textContent = summary(bs[key]); $('#mtest').disabled = !bs[key]; }
         return;
       }
       draw();
@@ -289,9 +312,30 @@ const MAC = (() => {
     bindChips(ed, v => save({type: 'profile', what: v}));
   }
 
+  function edTimer(ed, a) {
+    const t = {seconds: 30, label: '', popup: true, sound: false, again: 'restart', ...(a || {})};
+    ed.innerHTML = `<div class="row"><input class="txt" id="tsec" type="number" min="1" max="3600" value="${t.seconds}" style="width:96px"><span class="aphint" style="margin:0 10px">seconds</span>
+      <input class="txt grow" id="tlbl" maxlength="30" placeholder="Name, e.g. Smoke grenade" value="${esc(t.label)}"></div>
+      <div class="opt flat"><div class="k">Countdown popup<small>Shows the name when it starts and counts down the last 3 seconds.</small></div><label class="toggle"><input type="checkbox" id="tpop" ${t.popup ? 'checked' : ''}><span class="sw"></span></label></div>
+      <div class="opt flat"><div class="k">Beep when ready</div><label class="toggle"><input type="checkbox" id="tbeep" ${t.sound ? 'checked' : ''}><span class="sw"></span></label></div>
+      <div class="opt flat"><div class="k">Pressing again cancels it<small>Otherwise it restarts.</small></div><label class="toggle"><input type="checkbox" id="tagain" ${t.again === 'cancel' ? 'checked' : ''}><span class="sw"></span></label></div>
+      <p class="aphint">Press ${sel} to start a cooldown. The macro LED blinks while it runs (faster for the last 5 seconds), then the whole keyboard pulses green and a popup says it's ready. The Anansi has one backlight colour, so it can't light a single key.</p>`;
+    const go = quiet => save({type: 'timer', seconds: Math.max(1, Math.min(3600, +$('#tsec').value || 30)), label: $('#tlbl').value,
+      popup: $('#tpop').checked, sound: $('#tbeep').checked, again: $('#tagain').checked ? 'cancel' : 'restart'}, quiet);
+    ['#tsec', '#tlbl'].forEach(i => { $(i).oninput = () => go(true); $(i).onchange = () => go(false); });
+    ['#tpop', '#tbeep', '#tagain'].forEach(i => $(i).onchange = () => go(true));
+  }
+
   function edText(ed, a) {
     ed.innerHTML = `<textarea class="atext" id="atext" maxlength="2000" placeholder="Type the text ${sel} should type, e.g. gg wp!">${esc(a ? a.text : '')}</textarea>
-      <p class="aphint">Typed exactly as written, in any language, emoji included. New lines press Enter.</p>`;
+      <div class="achips tokens">${TOKENS.map(([v, n]) => `<button class="chip" data-tok="${esc(v)}" title="${esc(v)}">${n}</button>`).join('')}</div>
+      <p class="aphint">Typed exactly as written, in any language, emoji included. New lines press Enter. Click a button to add a smart bit that is filled in each time: the date, time, whatever is on your clipboard, a running counter (<code>{counter:name}</code> keeps separate counts) or a random pick (<code>{random:a|b|c}</code>).</p>`;
+    $$('#aedit [data-tok]').forEach(b => b.onclick = () => {
+      const t = $('#atext'), s = t.selectionStart, e = t.selectionEnd;
+      t.value = t.value.slice(0, s) + b.dataset.tok + t.value.slice(e);
+      t.focus(); t.selectionStart = t.selectionEnd = s + b.dataset.tok.length;
+      save({type: 'text', text: t.value}, true);
+    });
     $('#atext').oninput = e => save({type: 'text', text: e.target.value}, true);
     $('#atext').onchange = e => save({type: 'text', text: e.target.value});
   }
