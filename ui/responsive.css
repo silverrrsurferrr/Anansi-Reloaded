@@ -1,0 +1,73 @@
+/* Window resizing: every page has to work from 640 x 480 (and smaller) up to full screen.
+   Loaded last so it can override the desktop layout. */
+
+/* the menu and the page each scroll on their own; nothing widens past the window */
+.body{grid-template-columns:268px minmax(0,1fr)}
+.side{min-height:0;overflow-x:hidden;overflow-y:auto}
+.side>*{flex:none}
+.main{min-width:0;grid-template-columns:minmax(0,1fr)}
+.content{min-width:0;min-height:0}
+.topbar{flex-wrap:wrap}
+.topbar>div:first-child{min-width:0}
+.card,.grid>*{min-width:0}
+.card h2,.row,.stageactions,.presets,.opt,.applywrap,.crow,.pactions,.psteps,.clegend{flex-wrap:wrap}
+.opt .k{flex:1 1 180px;min-width:0}
+.opt.col .k{flex:none}
+.menu{max-height:calc(100vh - 130px);overflow:auto}
+.toasts{max-width:calc(100vw - 44px)}
+
+/* short windows: give the menu the room the product picture uses */
+@media (max-height:860px){.device .thumb{display:none}.side{gap:12px;padding-top:14px}}
+@media (max-height:700px){nav button{padding:8px 12px}}
+
+/* medium: stack side-by-side cards */
+@media (max-width:1120px){
+  .card.s4,.card.s6,.card.s8{grid-column:span 12}
+}
+
+/* narrow: the menu becomes a strip of icons */
+@media (max-width:960px){
+  .body{grid-template-columns:64px minmax(0,1fr)}
+  .side{padding:12px 8px;gap:10px}
+  .side .device,.side .foot,nav .navh{display:none}
+  nav button{justify-content:center;padding:12px 0;gap:0;font-size:0}
+  nav button svg{width:20px;height:20px;flex:none}
+  nav button.active:before{left:-8px}
+  .topbar{padding:14px 18px 12px}
+  .content{padding:4px 18px 18px}
+}
+
+/* two-column tools stack and the page scrolls instead of squeezing them */
+@media (max-width:1000px){
+  .cust,.macgrid,.meter{grid-template-columns:minmax(0,1fr);height:auto;min-height:0}
+  .dpiedit,.pwait,.pdone,.cwheels{grid-template-columns:minmax(0,1fr)}
+  .mousestage{height:420px}
+  .panel{max-height:560px}
+  #mlist{max-height:220px}
+  .steps{min-height:240px;max-height:420px}
+  .meter canvas{height:300px}
+}
+@media (max-width:760px){
+  .topbar .spacer{display:none}
+  .topbar>div:first-child{flex:1 1 100%}
+  .card{padding:16px}
+  .stages{display:grid;grid-template-columns:repeat(auto-fill,minmax(88px,1fr))}
+  .presets{margin-left:0}
+  .kv{grid-template-columns:minmax(0,1fr) 70px}
+  .kv>:first-child{grid-column:1/-1}
+  .kvs{grid-template-columns:minmax(0,130px) minmax(0,1fr)}
+  .kvs>*{overflow-wrap:anywhere}
+  .caltabs{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .cbtns{grid-template-columns:repeat(3,minmax(0,1fr))}
+  .cselect{min-width:0;max-width:100%}
+}
+
+/* ---- keyboard pages ---- */
+@media (max-width:1120px){.lightgrid,.labgrid{grid-template-columns:minmax(0,1fr)}.fxpanel{position:relative}}
+@media (max-width:1000px){.kdrawer{width:min(620px,calc(100vw - 80px))}}
+@media (max-width:760px){
+  .selbox{min-width:0;max-width:100%}
+  .mopts .seg{min-width:0;width:100%}
+  .console{grid-template-columns:56px 56px minmax(0,1fr)}
+  .console>:nth-child(4){grid-column:1/-1}
+}

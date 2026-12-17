@@ -565,6 +565,7 @@ function go(p) {
   if (p === 'mac') MAC.open();
 }
 $('#nav').onclick = e => { const b = e.target.closest('button'); if (b) go(b.dataset.page); };
+$$('#nav button').forEach(b => { b.title = (b.querySelector('svg')?.nextSibling?.textContent || b.textContent).trim(); });   // names for the icon-only menu in narrow windows
 
 /* ------------------------------------------------------------ live loop */
 let lastDev = 0, wpmT = 0, lastToastT = 0;
