@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.5.2 (2026-12-17)
+
+### Fixed
+
+- The window can now be made much smaller (down to 640 x 480). Pages and the side menu scroll when they don't fit, side-by-side panels stack, and the menu becomes icons in narrow windows.
+- The window no longer opens larger than the screen.
+
 ## 1.5.1 (2026-12-17)
 
 Fixes and cleanup from a code review of 1.5.0, reported by [@bananamonster12345](https://github.com/bananamonster12345). Each item links to its issue.
@@ -27,4 +34,4 @@ Fixes and cleanup from a code review of 1.5.0, reported by [@bananamonster12345]
 
 ## 1.5.0
 
-Macro recording, layers, timers, smart text, popups, on-air light and chatter filter. See the [release notes](https://github.com/silverrrsurferrr/Anansi-Reloaded/releases/tag/v1.5.0).
+Macro recording, layers, timers, smart text, popups, on-air light and chatter filter.

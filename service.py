@@ -36,7 +36,7 @@ import synapse as SY
 import updater as UP
 
 APP_NAME = "Anansi Reloaded"
-VERSION = "1.5.1"
+VERSION = "1.5.2"
 REPO = "silverrrsurferrr/Anansi-Reloaded"
 JUST_UPDATED = False      # set by app.py when this start follows a self-update
 BASE = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
