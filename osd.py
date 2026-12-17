@@ -89,7 +89,7 @@ class Osd:
         self._q = queue.Queue()
         self._thread = None
         self._hwnd = None
-        self._ready = threading.Event()
+        self._start = threading.Lock()  # only one popup thread, however many callers
         self._proc = WNDPROC(self._wndproc)
         self._msg = None               # what is on screen: dict(text, sub, accent)
         self._until = 0.0
@@ -110,11 +110,13 @@ class Osd:
         self._poke()
 
     def _poke(self):
-        if not (self._thread and self._thread.is_alive()):
-            self._thread = threading.Thread(target=self._run, daemon=True, name="osd")
-            self._ready.clear()
-            self._thread.start()
-            self._ready.wait(2)
+        """Wake the popup thread, starting it the first time. Never waits: show() is
+        called from inside the keyboard hook, which Windows removes if it is slow. A
+        thread that is still starting reads the queue as soon as its window exists."""
+        with self._start:
+            if not (self._thread and self._thread.is_alive()):
+                self._thread = threading.Thread(target=self._run, daemon=True, name="osd")
+                self._thread.start()
         if self._hwnd:
             user32.PostMessageW(self._hwnd, WM_APP + 1, 0, 0)
 
@@ -129,11 +131,10 @@ class Osd:
                                                 None, None, inst, None)
             user32.SetLayeredWindowAttributes(self._hwnd, 0, 0, 2)
             user32.SetTimer(self._hwnd, 1, 25, None)
+            user32.PostMessageW(self._hwnd, WM_APP + 1, 0, 0)   # show what was queued while starting
         except Exception:
             self._hwnd = None
             return
-        finally:
-            self._ready.set()
         msg = W.MSG()
         while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
             user32.TranslateMessage(ctypes.byref(msg))

@@ -133,12 +133,17 @@ class Anansi:
 
     def close(self):
         with self._lock:
-            if self._h:
-                try:
-                    self._h.close()
-                except Exception:
-                    pass
-            self._h = None
+            self._drop()
+
+    def _drop(self):
+        """Close the hidapi handle and forget it. Caller holds self._lock.
+        Dropping it without close() leaked one OS handle per unplug or USB error."""
+        h, self._h = self._h, None
+        if h:
+            try:
+                h.close()
+            except Exception:
+                pass
 
     def _note(self, t):
         self.log.append({"t": time.time(), "text": t})
@@ -160,7 +165,7 @@ class Anansi:
 
     def _fail(self, e):
         self.errors += 1
-        self._h = None
+        self._drop()
         self._note(f"Lost the keyboard: {e}")
         raise OSError(str(e))
 
@@ -217,7 +222,7 @@ class Anansi:
         """Cheap presence check (microseconds) for idle periods when nothing is sent."""
         if self._h and not usb_present(PID):
             with self._lock:
-                self._h = None
+                self._drop()
             self._note("Keyboard unplugged")
             return False
         return self._h is not None

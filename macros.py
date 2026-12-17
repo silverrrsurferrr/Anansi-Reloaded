@@ -149,16 +149,18 @@ TOKEN = re.compile(r"\{(date|time|datetime|weekday|clipboard|counter(?::([^{}|:]
                    re.I)
 
 
+k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+user32.OpenClipboard.argtypes = (ctypes.c_void_p,)
+user32.GetClipboardData.restype = ctypes.c_void_p
+user32.GetClipboardData.argtypes = (W.UINT,)
+k32.GlobalLock.restype = ctypes.c_void_p
+k32.GlobalLock.argtypes = (ctypes.c_void_p,)
+k32.GlobalUnlock.argtypes = (ctypes.c_void_p,)
+
+
 def clipboard_text():
     """The text on the clipboard, or ''."""
     cf = 13                                                        # CF_UNICODETEXT
-    user32.OpenClipboard.argtypes = (ctypes.c_void_p,)
-    user32.GetClipboardData.restype = ctypes.c_void_p
-    user32.GetClipboardData.argtypes = (W.UINT,)
-    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    k32.GlobalLock.restype = ctypes.c_void_p
-    k32.GlobalLock.argtypes = (ctypes.c_void_p,)
-    k32.GlobalUnlock.argtypes = (ctypes.c_void_p,)
     for _ in range(8):                                             # another program may hold it briefly
         if user32.OpenClipboard(None):
             break
@@ -570,7 +572,7 @@ class Macros:
                 return None
             mods = frozenset(self._mods)
             name = trig.get(mods) or trig.get(frozenset())
-            if not name and down:
+            if not name:
                 return None
             self._keyname[kid] = name
         else:

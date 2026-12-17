@@ -151,6 +151,10 @@ _sig(user32.GetWindowRect, W.BOOL, W.HWND, ctypes.POINTER(W.RECT))
 _sig(user32.GetSystemMetrics, ctypes.c_int, ctypes.c_int)
 HINST = kernel32.GetModuleHandleW(None)
 SELF_EXE = os.path.basename(sys.executable).lower()      # this app's own process name, whatever the exe is called
+# Process names that are this app (under any of its names, or run from source): never
+# flash for them, switch profiles for them or offer them as apps.
+OWN_EXES = frozenset({SELF_EXE, "anansi reloaded.exe", "anansi-reloaded.exe", "anansi control center.exe",
+                      "python.exe", "pythonw.exe"})
 HSHELL_FLASH = 0x8006
 
 
@@ -231,7 +235,7 @@ def imported_profile(name, p):
     elif "effect" in p:
         q["effect"] = "static"
     if isinstance(p.get("params"), dict):
-        q["params"] = {k: v for k, v in p["params"].items() if k in E.EFFECTS and isinstance(v, dict)}
+        q["params"] = {k: E.clean_params(k, v) for k, v in p["params"].items() if k in E.EFFECTS and isinstance(v, dict)}
     if "brightness" in p:
         q["brightness"] = max(0.0, min(100.0, float(p["brightness"])))
     if isinstance(p.get("gaming"), dict):
@@ -266,8 +270,14 @@ def migrate_old_install():
 
 
 class Store:
+    """The settings. Every change to self.data is made holding self.lock: pipe calls,
+    the native thread and the timers all take it (see Service._serve and _wndproc).
+    The keyboard hook thread never does, so it can't be held up by a slow call."""
+
     def __init__(self):
         self.lock = threading.RLock()
+        self._io = threading.Lock()        # one writer of the file at a time
+        self._gen = self._written = 0      # so an older snapshot never overwrites a newer one
         self.recovered = None              # set when a damaged settings file was found
         self.data = self._load()
 
@@ -302,6 +312,9 @@ class Store:
                     base.update(p)
                     if base["effect"] not in E.EFFECTS:
                         base["effect"] = "static"
+                    if not isinstance(base.get("params"), dict):
+                        base["params"] = {}
+                    base["params"] = {k: E.clean_params(k, v) for k, v in base["params"].items() if k in E.EFFECTS}
                     d["profiles"][n] = base
                 d["settings"] = {**DEFAULT_SETTINGS, **{k: v for k, v in d.get("settings", {}).items() if k in DEFAULT_SETTINGS}}
                 d.setdefault("heat", {})
@@ -315,14 +328,29 @@ class Store:
         return None
 
     def save(self):
+        """Snapshot the settings under the lock, then write them outside it."""
         with self.lock:
+            for attempt in range(5):
+                try:
+                    text = json.dumps(self.data, indent=1)
+                    break
+                except RuntimeError:       # changed mid-dump by a thread outside the lock
+                    if attempt == 4:
+                        raise
+                    time.sleep(0.005)
+            self._gen += 1
+            gen = self._gen
+        with self._io:
+            if gen < self._written:
+                return                     # a newer snapshot is already on disk
             os.makedirs(DATA_DIR, exist_ok=True)
             tmp = DATA_FILE + ".tmp"
             with open(tmp, "w", encoding="utf-8") as f:
-                json.dump(self.data, f, indent=1)
+                f.write(text)
             if os.path.exists(DATA_FILE):
                 os.replace(DATA_FILE, DATA_FILE + ".bak")
             os.replace(tmp, DATA_FILE)
+            self._written = gen
 
     @property
     def profile(self):
@@ -462,14 +490,20 @@ class Service:
                               p.get("macros2", {}), p.get("layer_key"))
 
     def _macro_app_action(self, kind, what):
-        """Profile and lighting actions bound to a macro key (runs on the macro thread)."""
+        """Profile and lighting actions bound to a macro key. Called on the macro thread,
+        which holds the macro lock: hand over to the native thread, which takes the
+        settings lock, rather than take it here (the two locks must never be taken in
+        the opposite order to the pipe calls)."""
+        self.call(self._app_action, kind, what)
+
+    def _app_action(self, kind, what):
         if kind == "profile":
             names = list(self.store.data["profiles"])
             if what in ("next", "prev"):
                 i = names.index(self.store.data["active"])
                 what = names[(i + (1 if what == "next" else -1)) % len(names)]
             if what in names:
-                self.call(self.select_profile, what)
+                self.select_profile(what)
                 self._toast(f"Profile: {what}")
         elif what == "toggle":
             self.lights_off = not self.lights_off
@@ -519,10 +553,6 @@ class Service:
         if not (self._timer_thread and self._timer_thread.is_alive()) and self.timers:
             self._timer_thread = threading.Thread(target=self._timer_loop, daemon=True, name="timers")
             self._timer_thread.start()
-
-    @staticmethod
-    def timers_label(act, name):
-        return act.get("label") or name
 
     def _timers_sync(self):
         end = max((t["end"] for t in self.timers.values()), default=0)
@@ -605,7 +635,6 @@ class Service:
         self.call(self._sync_hook)
 
     def rpc_test_osd(self):
-        s = self.store.data["settings"]
         self.osd.enabled = True
         self.osd.show("Anansi Reloaded", "This is how popups look", 2.2, self._accent())
         return True
@@ -698,7 +727,8 @@ class Service:
     def _save_heat(self):
         if self._heat_dirty:
             self._heat_dirty = False
-            self.store.data["heat"] = dict(self.keys.counts)
+            with self.store.lock:
+                self.store.data["heat"] = dict(self.keys.counts)
             self._save()
 
     def _set_pause(self):
@@ -750,46 +780,74 @@ class Service:
             user32.TranslateMessage(ctypes.byref(msg))
             user32.DispatchMessageW(ctypes.byref(msg))
 
-    def _wndproc(self, hwnd, msg, wp, lp):
-        try:
-            if msg == WM_CALL:
-                while self._calls:
-                    fn, args = self._calls.popleft()
+    def _run_calls(self):
+        """Run everything queued by call(). Each call runs on its own, so one that fails
+        neither hides its error nor strands the calls queued behind it."""
+        while self._calls:
+            fn, args = self._calls.popleft()
+            try:
+                with self.store.lock:
                     fn(*args)
-                return 0
-            if msg == WM_TRAY:
+            except Exception as e:
+                self._internal_error(getattr(fn, "__name__", "call"), e)
+
+    def _internal_error(self, where, e):
+        """Note a failure in the device log (Device & Onboard page) instead of hiding it."""
+        try:
+            self.dev._note(f"Internal error in {where}: {type(e).__name__}: {e}")
+        except Exception:
+            pass
+
+    def _wndproc(self, hwnd, msg, wp, lp):
+        if msg == WM_CALL:
+            self._run_calls()
+            return 0
+        if msg == WM_TRAY:
+            try:
                 if lp == WM_LBUTTONUP:
                     self.open_ui()
                 elif lp == WM_RBUTTONUP:
-                    self._menu()
-                return 0
-            if msg == WM_HOTKEY:
-                self._hotkey(wp)
-                return 0
-            if msg == WM_WTSSESSION_CHANGE:
-                if wp in (7, 8):            # WTS_SESSION_LOCK / UNLOCK
-                    self.locked = wp == 7
-                    self._session_changed()
-                return 0
-            if msg == WM_TIMER:
-                if wp == TIMER_TRIM:
-                    user32.KillTimer(hwnd, TIMER_TRIM)
-                    trim_memory()
-                elif wp == TIMER_IDLE:
-                    self._set_pause()
-                elif wp == TIMER_SAVE:
-                    self._save_heat()
-                elif wp == TIMER_AIR:
-                    self._poll_air()
-                return 0
-            if msg == self._shellmsg and wp == HSHELL_FLASH:
-                self._on_flash(lp)
-                return 0
-            if msg == self._taskbar_msg():
-                self._tray_add()
-        except Exception:
-            pass
+                    self._menu()            # takes the lock itself, once a choice is made
+            except Exception as e:
+                self._internal_error("tray", e)
+            return 0
+        try:
+            with self.store.lock:
+                if self._handle(msg, wp, lp):
+                    return 0
+        except Exception as e:
+            self._internal_error(f"message {msg:#x}", e)
+            return 0
         return user32.DefWindowProcW(hwnd, msg, wp, lp)
+
+    def _handle(self, msg, wp, lp):
+        """The service's own window messages (holding the settings lock).
+        True if handled; anything else goes on to DefWindowProc."""
+        if msg == WM_HOTKEY:
+            self._hotkey(wp)
+            return True
+        if msg == WM_WTSSESSION_CHANGE:
+            if wp in (7, 8):            # WTS_SESSION_LOCK / UNLOCK
+                self.locked = wp == 7
+                self._session_changed()
+            return True
+        if msg == WM_TIMER:
+            if wp == TIMER_TRIM:
+                user32.KillTimer(self.hwnd, TIMER_TRIM)
+                trim_memory()
+            elif wp == TIMER_IDLE:
+                self._set_pause()
+            elif wp == TIMER_SAVE:
+                self._save_heat()
+            elif wp == TIMER_AIR:
+                self._poll_air()
+            return True
+        if msg == self._shellmsg and wp == HSHELL_FLASH:
+            self._on_flash(lp)
+            return True
+        if msg == self._taskbar_msg():
+            self._tray_add()            # Explorer restarted: add the tray icon again
+        return False
 
     def _session_changed(self):
         # Releases made on the lock screen are never seen: let everything go.
@@ -883,7 +941,7 @@ class Service:
         self._flashed = {h: t for h, t in self._flashed.items() if now - t < 60}
         self._flashed[hwnd] = now
         exe = exe_of(hwnd) or ""
-        if exe in (SELF_EXE, "anansi reloaded.exe", "anansi-reloaded.exe", "anansi control center.exe", "python.exe", "pythonw.exe"):
+        if exe in OWN_EXES:
             return
         apps = s.get("notify_apps") or {}
         col = apps.get(exe) or s.get("notify_color") or "#ffffff"
@@ -900,8 +958,15 @@ class Service:
             self.notify(text)
 
     def _on_foreground(self, hook, event, hwnd, obj, child, thread, ms):
+        try:
+            with self.store.lock:
+                self._foreground_changed(hwnd)
+        except Exception as e:
+            self._internal_error("app switching", e)
+
+    def _foreground_changed(self, hwnd):
         exe = exe_of(hwnd)
-        if not exe or exe in (SELF_EXE, "anansi reloaded.exe", "anansi-reloaded.exe", "anansi control center.exe", "python.exe", "pythonw.exe", "explorer.exe"):
+        if not exe or exe in OWN_EXES or exe == "explorer.exe":
             return
         prof = self.store.data["profiles"]
         match = next((n for n, p in prof.items() if exe in p.get("apps", [])), None)
@@ -976,6 +1041,10 @@ class Service:
         cmd = user32.TrackPopupMenu(m, TPM_RIGHTBUTTON | TPM_RETURNCMD | TPM_NONOTIFY, pt.x, pt.y, 0, self.hwnd, None)
         user32.PostMessageW(self.hwnd, WM_NULL, 0, 0)
         user32.DestroyMenu(m)
+        with self.store.lock:
+            self._menu_command(cmd, names)
+
+    def _menu_command(self, cmd, names):
         if cmd == CMD_OPEN:
             self.open_ui()
         elif cmd == CMD_QUIT:
@@ -1062,7 +1131,11 @@ class Service:
                 name, args = m.get("m"), m.get("a", [])
                 fn = getattr(self, "rpc_" + str(name), None)
                 try:
-                    reply = {"r": fn(*args)} if fn else {"e": f"unknown call {name}"}
+                    if fn:
+                        with self.store.lock:      # one change to the settings at a time
+                            reply = {"r": fn(*args)}
+                    else:
+                        reply = {"e": f"unknown call {name}"}
                 except Exception as e:
                     reply = {"e": f"{type(e).__name__}: {e}"}
                 c.send_bytes(json.dumps(reply).encode())
@@ -1088,7 +1161,7 @@ class Service:
             "summaries": {n: {"effect": p["effect"], "apps": p.get("apps", []), "brightness": p["brightness"]}
                           for n, p in d["profiles"].items()},
             "auto_switch": d.get("auto_switch", False), "default_profile": d.get("default_profile"),
-            "settings": d["settings"], "custom_colors": d.get("custom_colors", []), "device": self.rpc_device_info(),
+            "settings": d["settings"], "device": self.rpc_device_info(),
         }
 
     def rpc_device_info(self):
@@ -1120,7 +1193,7 @@ class Service:
             raw = e.render(time.perf_counter() - e._t0, 0)       # preview of the firmware animation
         toast = self.toast if self.toast and time.time() - self.toast["t"] < 0.6 else None
         return {
-            "rgb": e.current, "raw": [round(v) for v in raw], "pressed": list(self.keys.pressed), "leds": e.led_state, "locks": S.lock_states(),
+            "rgb": e.current, "raw": [round(v) for v in raw], "pressed": list(self.keys.pressed.copy()), "leds": e.led_state, "locks": S.lock_states(),
             "fps": round(e.fps_real), "animating": e.animating,
             "macro": self._macro_frame(),
             "update": {k: v for k, v in self.upd.state().items() if k != "notes"} if hasattr(self, "upd") else None,
@@ -1155,7 +1228,7 @@ class Service:
         p = self.store.profile
         p["effect"] = eid
         if params is not None:
-            p["params"][eid] = params
+            p["params"][eid] = E.clean_params(eid, params)
         self.engine.configure(effect=eid, params=p["params"].get(eid, {}))
         self.call(self._sync_hook)
         self.call(self._update_tip)
@@ -1164,6 +1237,7 @@ class Service:
 
     def rpc_set_params(self, params):
         p = self.store.profile
+        params = E.clean_params(p["effect"], params)
         p["params"][p["effect"]] = params
         self.engine.configure(params=params)
         self._save_soon()
@@ -1179,11 +1253,6 @@ class Service:
         self.store.profile["indicators"][name] = mode
         self.engine.configure(indicators={name: mode})
         self.call(self._sync_hook)
-        self._save_soon()
-        return True
-
-    def rpc_set_custom_colors(self, cols):
-        self.store.data["custom_colors"] = cols[:12]
         self._save_soon()
         return True
 
@@ -1211,8 +1280,7 @@ class Service:
                     found.add(e)
             return True
         user32.EnumWindows(EnumProc(cb), 0)
-        found -= {SELF_EXE, "anansi reloaded.exe", "anansi-reloaded.exe", "anansi control center.exe", "python.exe", "pythonw.exe", "explorer.exe", "textinputhost.exe",
-                  "applicationframehost.exe", "systemsettings.exe"}
+        found -= OWN_EXES | {"explorer.exe", "textinputhost.exe", "applicationframehost.exe", "systemsettings.exe"}
         return sorted(found)
 
     def rpc_open_updater(self):

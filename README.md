@@ -185,6 +185,12 @@ python app.py            # open the app
 python app.py --tray     # start in the tray only
 ```
 
+Run the tests (no keyboard needed; the USB layer is stubbed):
+
+```powershell
+python -m unittest discover tests
+```
+
 Build the single-file exe:
 
 ```powershell
@@ -207,6 +213,8 @@ python -m PyInstaller --noconfirm --windowed --onefile --name "Anansi Reloaded" 
 | `sources.py` | Keyboard hook, audio capture, screen colour, CPU load |
 | `winframe.py` | Window resizing and snapping |
 | `ui/` | Interface (HTML / CSS / JS), including the top-down keyboard art |
+| `tests/` | Unit tests for the parts that run without the keyboard |
+| `CHANGELOG.md` | What changed in each version |
 
 </details>
 

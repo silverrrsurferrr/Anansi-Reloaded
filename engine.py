@@ -7,8 +7,10 @@ effect runs. Only changed frames are sent, so a static scene costs nothing.
 """
 import colorsys
 import ctypes
+import functools
 import math
 import random
+import re
 import threading
 import time
 
@@ -191,8 +193,61 @@ def defaults(eid):
     return {p["k"]: p["default"] for p in EFFECTS[eid]["params"]}
 
 
+HEX_COLOR = re.compile(r"#[0-9a-fA-F]{6}")
+
+
+def _number(v):
+    """v as a finite float, or None. Booleans count (toggles are stored as 0/1)."""
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        return None
+    return f if math.isfinite(f) else None
+
+
+def clean_params(eid, params):
+    """The valid settings in params for effect eid, checked against its schema.
+
+    Unknown keys and values of the wrong kind are dropped (the default then applies):
+    colours must be #rrggbb, palettes lists of such colours within the allowed length,
+    ranges numbers (clamped to min..max), selects one of their options and text a short
+    string. Everything that reaches the engine or the window goes through here, so a
+    profile file can't smuggle HTML or a wrong type into either."""
+    out = {}
+    if eid not in EFFECTS or not isinstance(params, dict):
+        return out
+    for x in EFFECTS[eid]["params"]:
+        k, t = x["k"], x["type"]
+        if k not in params:
+            continue
+        v = params[k]
+        if t == "color":
+            if isinstance(v, str) and HEX_COLOR.fullmatch(v):
+                out[k] = v
+        elif t == "palette":
+            if isinstance(v, list):
+                cols = [c for c in v if isinstance(c, str) and HEX_COLOR.fullmatch(c)][:x["max"]]
+                if len(cols) >= x["min"]:
+                    out[k] = cols
+        elif t == "range":
+            f = _number(v)
+            if f is not None:
+                f = max(x["min"], min(x["max"], f))
+                out[k] = int(f) if float(f).is_integer() and isinstance(x["step"], int) else f
+        elif t == "select":
+            if v in [o[0] for o in x["options"]]:
+                out[k] = v
+        elif t == "text":
+            if isinstance(v, str):
+                out[k] = v[:40]
+    return out
+
+
 # ------------------------------------------------------------------ colour helpers
+@functools.lru_cache(maxsize=512)
 def hex2rgb(h):
+    """'#rrggbb' (or '#rgb') -> (r, g, b). Cached: effects look their colours up on
+    every frame, and there are only ever a handful of distinct ones."""
     h = (h or "#000000").lstrip("#")
     if len(h) == 3:
         h = "".join(c * 2 for c in h)
@@ -357,7 +412,7 @@ class Engine:
                 self._hw_applied = None
             if params is not None:
                 base = defaults(self.effect)
-                base.update({k: v for k, v in params.items() if k in base})
+                base.update(clean_params(self.effect, params))
                 if base != self.params:
                     self._hw_applied = None
                 self.params = base
@@ -389,6 +444,10 @@ class Engine:
     def _on_key(self, kid):
         self._reactive = 1.0
         self._key_flash = 1.0
+        if not self.needs_keys():
+            # Nothing on screen reacts to keys (a still effect, no keypress indicator):
+            # don't spend 0.6 s at full frame rate on every keystroke for nothing.
+            return
         self._busy_until = time.perf_counter() + 0.6
         self._wake.set()
         m = self.params.get("mode")
@@ -903,14 +962,17 @@ class Engine:
                 time.sleep(rest)
 
     def _tick(self, t, dt):
+        if not self.dev.connected:
+            # Reconnect outside self._lock: configure() needs that lock, and holding it
+            # through a one-second wait froze the window while the keyboard was unplugged.
+            try:
+                self.dev.open()
+            except Exception:
+                self._wake.wait(1)
+                self._wake.clear()
+                return
+            self.resync()
         with self._lock:
-            if not self.dev.connected:
-                try:
-                    self.dev.open()
-                    self.resync()
-                except Exception:
-                    time.sleep(1)
-                    return
             if self._dirty_init:
                 self._dirty_init = False
                 self.dev.set_led(True, A.LED_BACKLIGHT, A.NOSTORE)

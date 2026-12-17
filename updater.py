@@ -117,7 +117,7 @@ class Updater:
             raise UpdateError("GitHub didn't publish a checksum for this download, so it was not used.")
         want = m.group(1).lower()
         exe = sys.executable
-        new, old = exe + ".new", exe + ".old"
+        new = exe + ".new"
         with self._lock:
             self.status, self.error, self.progress = "downloading", None, 0.0
         h, got = hashlib.sha256(), 0

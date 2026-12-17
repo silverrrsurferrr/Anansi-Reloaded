@@ -216,7 +216,9 @@ class KeyHook:
         return n / 5 * (60 / window)
 
     def since(self, seq):
-        return [e for e in self.events if e[0] > seq]
+        # list() copies the deque in one step; iterating it directly while the hook
+        # thread appends raises "deque mutated during iteration"
+        return [e for e in list(self.events) if e[0] > seq]
 
 
 def mic_users():
@@ -433,28 +435,3 @@ def idle_seconds():
     user32.GetLastInputInfo(ctypes.byref(li))
     return (kernel32.GetTickCount() - li.dwTime) / 1000.0
 
-
-def workstation_locked():
-    hdesk = user32.OpenInputDesktop(0, False, 0x0100)   # DESKTOP_SWITCHDESKTOP
-    if not hdesk:
-        return True
-    ok = user32.SwitchDesktop(hdesk)
-    user32.CloseDesktop(hdesk)
-    return not ok
-
-
-def foreground_exe():
-    hwnd = user32.GetForegroundWindow()
-    pid = W.DWORD()
-    user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
-    h = kernel32.OpenProcess(0x1000, False, pid.value)
-    if not h:
-        return None
-    try:
-        buf = ctypes.create_unicode_buffer(520)
-        n = W.DWORD(520)
-        if kernel32.QueryFullProcessImageNameW(h, 0, buf, ctypes.byref(n)):
-            return buf.value.rsplit("\\", 1)[-1].lower()
-    finally:
-        kernel32.CloseHandle(h)
-    return None
