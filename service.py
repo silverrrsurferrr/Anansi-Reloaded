@@ -251,6 +251,12 @@ def imported_profile(name, p):
     return q
 
 
+def launch_targets(p):
+    """The programs a profile's macros would start, as they would be imported."""
+    q = imported_profile("check", p)
+    return [a["target"] for f in ("macros", "macros2") for a in q[f].values() if a["type"] == "launch"]
+
+
 def migrate_old_install():
     """Carry settings over from the app's earlier name, and replace its startup entry."""
     old = os.path.join(OLD_DATA_DIR, "settings.json")
@@ -1377,6 +1383,14 @@ class Service:
         with open(path, "w", encoding="utf-8") as f:
             json.dump(self.store.profile, f, indent=2)
         return True
+
+    def rpc_profile_launches(self, path):
+        """Programs that a profile file's macros would start, so the window can ask first."""
+        try:
+            with open(path, encoding="utf-8") as f:
+                return launch_targets(json.load(f))
+        except (OSError, ValueError, TypeError, AttributeError):
+            return []                    # the import itself reports unreadable files
 
     def rpc_import_profile_from(self, path):
         try:
