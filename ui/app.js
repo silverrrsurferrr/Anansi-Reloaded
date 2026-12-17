@@ -567,7 +567,7 @@ function go(p) {
 $('#nav').onclick = e => { const b = e.target.closest('button'); if (b) go(b.dataset.page); };
 
 /* ------------------------------------------------------------ live loop */
-let lastDev = 0, wpmT = 0;
+let lastDev = 0, wpmT = 0, bannerKey = '', lastToastT = 0;
 async function tick() {
   let f;
   try { f = await api.frame(seq); } catch (e) { setTimeout(tick, 500); return; }
@@ -587,29 +587,28 @@ async function tick() {
   $('#ctext').textContent = f.connected ? 'Connected' : f.bootloader ? 'Needs repair' : 'Not found';
   const ban = $('#banner');
   ban.classList.toggle('urgent', !!f.bootloader);
+  // Only rewrite the banner when its content changes, or a click can land on a button that was just replaced.
+  const setBanner = (key, html, wire) => {
+    if (bannerKey !== key) { bannerKey = key; ban.innerHTML = html; if (wire) wire(); }
+    ban.classList.add('show');
+  };
   if (f.bootloader) {
     // The keyboard is in its firmware-update bootloader: it can't type and its lights are off.
-    if (!ban.querySelector('#bfix')) {
-      ban.innerHTML = '⚠ <span>Your Anansi is in <b>firmware-update mode</b>, so it can\'t type and its lights are off. Unplugging won\'t fix it. '
-        + 'Run Razer\'s official firmware updater with the keyboard plugged in, and it will be back in about a minute.</span>'
-        + '<button class="btn sm" id="bfix">Get Razer\'s updater</button>';
-      $('#bfix').onclick = () => api.open_updater();
-    }
-    ban.classList.add('show');
+    setBanner('boot', '⚠ <span>Your Anansi is in <b>firmware-update mode</b>, so it can\'t type and its lights are off. Unplugging won\'t fix it. '
+      + 'Run Razer\'s official firmware updater with the keyboard plugged in, and it will be back in about a minute.</span>'
+      + '<button class="btn sm" id="bfix">Get Razer\'s updater</button>', () => { $('#bfix').onclick = () => api.open_updater(); });
   }
-  else if (!f.connected) { ban.innerHTML = '⚠ The Razer Anansi isn\'t connected. Plug it in and it will be picked up automatically.'; ban.classList.add('show'); }
-  else if (f.synapse) { ban.innerHTML = '⚠ Razer Synapse is running and can overwrite your lighting. <button class="btn sm" id="bkill">Close Synapse</button>'; ban.classList.add('show'); $('#bkill').onclick = () => $('#killsyn').click(); }
+  else if (!f.connected) setBanner('off', '⚠ The Razer Anansi isn\'t connected. Plug it in and it will be picked up automatically.');
+  else if (f.synapse) setBanner('syn', '⚠ Razer Synapse is running and can overwrite your lighting. <button class="btn sm" id="bkill">Close Synapse</button>', () => { $('#bkill').onclick = () => $('#killsyn').click(); });
   else if (f.update && f.update.status === 'available' && f.update.can_install && upDismissed !== f.update.latest) {
-    if (!ban.querySelector('#bup')) {
-      ban.innerHTML = `⬆ <span>Version <b>${esc(f.update.latest)}</b> is available.</span><button class="btn sm primary" id="bup">Update now</button><button class="btn sm ghost" id="bupx">Later</button>`;
+    setBanner('up:' + f.update.latest, `⬆ <span>Version <b>${esc(f.update.latest)}</b> is available.</span><button class="btn sm primary" id="bup">Update now</button><button class="btn sm ghost" id="bupx">Later</button>`, () => {
       $('#bup').onclick = installUpdate;
-      $('#bupx').onclick = () => { upDismissed = f.update.latest; ban.classList.remove('show'); };
-    }
-    ban.classList.add('show');
+      $('#bupx').onclick = () => { upDismissed = f.update.latest; ban.classList.remove('show'); bannerKey = ''; };
+    });
   }
-  else if (f.paused) { ban.innerHTML = `● Lighting paused: ${esc(f.paused)}.`; ban.classList.add('show'); }
-  else ban.classList.remove('show');
-  if (f.toast) { toast(f.toast.text, 'info', 1800); }
+  else if (f.paused) setBanner('pause:' + f.paused, `● Lighting paused: ${esc(f.paused)}.`);
+  else { ban.classList.remove('show'); bannerKey = ''; }
+  if (f.toast && f.toast.t !== lastToastT) { lastToastT = f.toast.t; toast(f.toast.text, 'info', 1800); }
   if (f.macro) MAC.frame(f.macro);
   if (f.update) drawUpdate(f.update);
   if (S && (f.active !== S.active || f.gaming !== !!(S.profile.gaming && S.profile.gaming.on))) load(await api.get_state());

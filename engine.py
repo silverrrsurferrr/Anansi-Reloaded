@@ -7,6 +7,7 @@ effect runs. Only changed frames are sent, so a static scene costs nothing.
 """
 import colorsys
 import ctypes
+import functools
 import math
 import random
 import threading
@@ -192,6 +193,7 @@ def defaults(eid):
 
 
 # ------------------------------------------------------------------ colour helpers
+@functools.lru_cache(maxsize=512)
 def hex2rgb(h):
     h = (h or "#000000").lstrip("#")
     if len(h) == 3:
@@ -389,7 +391,8 @@ class Engine:
     def _on_key(self, kid):
         self._reactive = 1.0
         self._key_flash = 1.0
-        self._busy_until = time.perf_counter() + 0.6
+        if self.needs_keys():
+            self._busy_until = time.perf_counter() + 0.6
         self._wake.set()
         m = self.params.get("mode")
         if self.effect == "reactive":
@@ -903,14 +906,18 @@ class Engine:
                 time.sleep(rest)
 
     def _tick(self, t, dt):
+        if not self.dev.connected:
+            # Reconnect outside the lock so configure() is never blocked, and wait on
+            # the wake event so a settings change is still applied straight away.
+            try:
+                self.dev.open()
+            except Exception:
+                self._wake.wait(1)
+                self._wake.clear()
+                return
+            with self._lock:
+                self.resync()
         with self._lock:
-            if not self.dev.connected:
-                try:
-                    self.dev.open()
-                    self.resync()
-                except Exception:
-                    time.sleep(1)
-                    return
             if self._dirty_init:
                 self._dirty_init = False
                 self.dev.set_led(True, A.LED_BACKLIGHT, A.NOSTORE)

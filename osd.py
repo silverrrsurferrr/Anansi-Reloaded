@@ -113,8 +113,7 @@ class Osd:
         if not (self._thread and self._thread.is_alive()):
             self._thread = threading.Thread(target=self._run, daemon=True, name="osd")
             self._ready.clear()
-            self._thread.start()
-            self._ready.wait(2)
+            self._thread.start()          # never wait: show() can run inside the keyboard hook
         if self._hwnd:
             user32.PostMessageW(self._hwnd, WM_APP + 1, 0, 0)
 

@@ -432,24 +432,6 @@ def idle_seconds():
     li = LASTINPUTINFO(cbSize=ctypes.sizeof(LASTINPUTINFO))
     user32.GetLastInputInfo(ctypes.byref(li))
     return (kernel32.GetTickCount() - li.dwTime) / 1000.0
-
-
-def workstation_locked():
-    hdesk = user32.OpenInputDesktop(0, False, 0x0100)   # DESKTOP_SWITCHDESKTOP
-    if not hdesk:
-        return True
-    ok = user32.SwitchDesktop(hdesk)
-    user32.CloseDesktop(hdesk)
-    return not ok
-
-
-def foreground_exe():
-    hwnd = user32.GetForegroundWindow()
-    pid = W.DWORD()
-    user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
-    h = kernel32.OpenProcess(0x1000, False, pid.value)
-    if not h:
-        return None
     try:
         buf = ctypes.create_unicode_buffer(520)
         n = W.DWORD(520)

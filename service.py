@@ -151,6 +151,7 @@ _sig(user32.GetWindowRect, W.BOOL, W.HWND, ctypes.POINTER(W.RECT))
 _sig(user32.GetSystemMetrics, ctypes.c_int, ctypes.c_int)
 HINST = kernel32.GetModuleHandleW(None)
 SELF_EXE = os.path.basename(sys.executable).lower()      # this app's own process name, whatever the exe is called
+OWN_EXES = frozenset({SELF_EXE, "anansi reloaded.exe", "anansi-reloaded.exe", "anansi control center.exe", "python.exe", "pythonw.exe"})
 HSHELL_FLASH = 0x8006
 
 
@@ -314,12 +315,12 @@ class Store:
             pass
         return None
 
-    def save(self):
+    def save(self, data=None):
         with self.lock:
             os.makedirs(DATA_DIR, exist_ok=True)
             tmp = DATA_FILE + ".tmp"
             with open(tmp, "w", encoding="utf-8") as f:
-                json.dump(self.data, f, indent=1)
+                json.dump(self.data if data is None else data, f, indent=1)
             if os.path.exists(DATA_FILE):
                 os.replace(DATA_FILE, DATA_FILE + ".bak")
             os.replace(tmp, DATA_FILE)
@@ -377,6 +378,7 @@ class Service:
         self._shellhook = False
         self._flashed = {}
         self._save_t = None
+        self._rpc_lock = threading.RLock()       # serialises pipe calls and snapshots for saving
         self.keys.listeners.append(lambda kid: setattr(self, "_heat_dirty", True))
         self._apply_profile()
 
@@ -388,7 +390,9 @@ class Service:
             user32.PostMessageW(self.hwnd, WM_CALL, 0, 0)
 
     def _save(self):
-        self.store.save()
+        with self._rpc_lock:
+            snap = copy.deepcopy(self.store.data)
+        self.store.save(snap)
 
     def _save_soon(self):
         if self._save_t:
@@ -520,10 +524,6 @@ class Service:
             self._timer_thread = threading.Thread(target=self._timer_loop, daemon=True, name="timers")
             self._timer_thread.start()
 
-    @staticmethod
-    def timers_label(act, name):
-        return act.get("label") or name
-
     def _timers_sync(self):
         end = max((t["end"] for t in self.timers.values()), default=0)
         self.engine.timer_led = time.perf_counter() + (end - time.time()) if self.timers else None
@@ -605,7 +605,6 @@ class Service:
         self.call(self._sync_hook)
 
     def rpc_test_osd(self):
-        s = self.store.data["settings"]
         self.osd.enabled = True
         self.osd.show("Anansi Reloaded", "This is how popups look", 2.2, self._accent())
         return True
@@ -755,7 +754,10 @@ class Service:
             if msg == WM_CALL:
                 while self._calls:
                     fn, args = self._calls.popleft()
-                    fn(*args)
+                    try:
+                        fn(*args)
+                    except Exception as ex:      # one bad call must not strand the rest
+                        self.engine.dev._note(f"Queued call failed: {type(ex).__name__}: {ex}")
                 return 0
             if msg == WM_TRAY:
                 if lp == WM_LBUTTONUP:
@@ -883,7 +885,7 @@ class Service:
         self._flashed = {h: t for h, t in self._flashed.items() if now - t < 60}
         self._flashed[hwnd] = now
         exe = exe_of(hwnd) or ""
-        if exe in (SELF_EXE, "anansi reloaded.exe", "anansi-reloaded.exe", "anansi control center.exe", "python.exe", "pythonw.exe"):
+        if exe in OWN_EXES:
             return
         apps = s.get("notify_apps") or {}
         col = apps.get(exe) or s.get("notify_color") or "#ffffff"
@@ -901,7 +903,7 @@ class Service:
 
     def _on_foreground(self, hook, event, hwnd, obj, child, thread, ms):
         exe = exe_of(hwnd)
-        if not exe or exe in (SELF_EXE, "anansi reloaded.exe", "anansi-reloaded.exe", "anansi control center.exe", "python.exe", "pythonw.exe", "explorer.exe"):
+        if not exe or exe in OWN_EXES or exe == "explorer.exe":
             return
         prof = self.store.data["profiles"]
         match = next((n for n, p in prof.items() if exe in p.get("apps", [])), None)
@@ -1062,7 +1064,8 @@ class Service:
                 name, args = m.get("m"), m.get("a", [])
                 fn = getattr(self, "rpc_" + str(name), None)
                 try:
-                    reply = {"r": fn(*args)} if fn else {"e": f"unknown call {name}"}
+                    with self._rpc_lock:
+                        reply = {"r": fn(*args)} if fn else {"e": f"unknown call {name}"}
                 except Exception as e:
                     reply = {"e": f"{type(e).__name__}: {e}"}
                 c.send_bytes(json.dumps(reply).encode())
@@ -1088,7 +1091,7 @@ class Service:
             "summaries": {n: {"effect": p["effect"], "apps": p.get("apps", []), "brightness": p["brightness"]}
                           for n, p in d["profiles"].items()},
             "auto_switch": d.get("auto_switch", False), "default_profile": d.get("default_profile"),
-            "settings": d["settings"], "custom_colors": d.get("custom_colors", []), "device": self.rpc_device_info(),
+            "settings": d["settings"], "device": self.rpc_device_info(),
         }
 
     def rpc_device_info(self):
@@ -1112,6 +1115,15 @@ class Service:
         return {"learning": m.learning, "learned": m.learned_event and [m.learned_event[0], m.learned_event[1], m.learned_event[2]],
                 "fired": m.fired and [m.fired[0], m.fired[1]], "running": m.running()}
 
+    def _pressed_snapshot(self):
+        # The hook thread adds and removes keys while this runs: retry rather than drop the frame.
+        for _ in range(3):
+            try:
+                return list(self.keys.pressed)
+            except RuntimeError:
+                continue
+        return []
+
     def rpc_frame(self, seq=0):
         e = self.engine
         a = e.audio
@@ -1120,7 +1132,7 @@ class Service:
             raw = e.render(time.perf_counter() - e._t0, 0)       # preview of the firmware animation
         toast = self.toast if self.toast and time.time() - self.toast["t"] < 0.6 else None
         return {
-            "rgb": e.current, "raw": [round(v) for v in raw], "pressed": list(self.keys.pressed), "leds": e.led_state, "locks": S.lock_states(),
+            "rgb": e.current, "raw": [round(v) for v in raw], "pressed": self._pressed_snapshot(), "leds": e.led_state, "locks": S.lock_states(),
             "fps": round(e.fps_real), "animating": e.animating,
             "macro": self._macro_frame(),
             "update": {k: v for k, v in self.upd.state().items() if k != "notes"} if hasattr(self, "upd") else None,
@@ -1182,11 +1194,6 @@ class Service:
         self._save_soon()
         return True
 
-    def rpc_set_custom_colors(self, cols):
-        self.store.data["custom_colors"] = cols[:12]
-        self._save_soon()
-        return True
-
     def rpc_save_onboard(self, mode, color, brightness):
         try:
             self.dev.write_onboard(mode, E.hex2rgb(color), brightness * 2.55)
@@ -1211,7 +1218,7 @@ class Service:
                     found.add(e)
             return True
         user32.EnumWindows(EnumProc(cb), 0)
-        found -= {SELF_EXE, "anansi reloaded.exe", "anansi-reloaded.exe", "anansi control center.exe", "python.exe", "pythonw.exe", "explorer.exe", "textinputhost.exe",
+        found -= OWN_EXES | {"explorer.exe", "textinputhost.exe",
                   "applicationframehost.exe", "systemsettings.exe"}
         return sorted(found)
 

@@ -158,9 +158,18 @@ class Anansi:
             raise OSError("the keyboard did not take the command (unplugged?)")
         self.writes += 1
 
+    def _drop(self):
+        # Close the hidapi handle before forgetting it, or every unplug leaks one.
+        h, self._h = self._h, None
+        if h:
+            try:
+                h.close()
+            except Exception:
+                pass
+
     def _fail(self, e):
         self.errors += 1
-        self._h = None
+        self._drop()
         self._note(f"Lost the keyboard: {e}")
         raise OSError(str(e))
 
@@ -217,7 +226,7 @@ class Anansi:
         """Cheap presence check (microseconds) for idle periods when nothing is sent."""
         if self._h and not usb_present(PID):
             with self._lock:
-                self._h = None
+                self._drop()
             self._note("Keyboard unplugged")
             return False
         return self._h is not None
