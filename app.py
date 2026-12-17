@@ -47,7 +47,7 @@ def run_ui():
     REMOTE = ["get_state", "device_info", "frame", "heat", "reset_heat", "wants", "set_effect", "set_params",
               "set_brightness", "set_indicator", "set_gaming", "save_onboard", "identify", "raw_command", "open_updater", "macro_state", "learn_macro_key", "cancel_learn",
               "forget_macro_key", "set_macro", "test_macro", "stop_macros", "set_layer_key", "record_toggle", "chatter", "reset_chatter", "test_osd",
-              "update_state", "check_update", "install_update", "open_release",
+              "profile_launches", "update_state", "check_update", "install_update", "open_release",
               "read_onboard", "select_profile", "new_profile", "rename_profile", "delete_profile", "set_apps",
               "set_auto_switch", "set_setting", "close_synapse", "test_notify", "running_apps"]
 
@@ -75,7 +75,16 @@ def run_ui():
 
         def import_profile(self):
             r = self._window.create_file_dialog(webview.FileDialog.OPEN, file_types=("Anansi profile (*.json)",))
-            return link.call("import_profile_from", r[0]) if r else None
+            if not r:
+                return None
+            targets = link.call("profile_launches", r[0])
+            if targets:
+                shown = "\n".join("  " + t for t in targets[:8]) + ("\n  ..." if len(targets) > 8 else "")
+                if not self._window.create_confirmation_dialog(
+                        "Import profile",
+                        f"This profile has keys that start programs:\n\n{shown}\n\nImport it anyway?"):
+                    return None
+            return link.call("import_profile_from", r[0])
 
         def import_synapse(self):
             r = self._window.create_file_dialog(webview.FileDialog.OPEN, file_types=("Razer Synapse 2 export (*.RazerSynapse)",))

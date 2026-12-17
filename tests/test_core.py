@@ -63,6 +63,18 @@ class CleanParams(unittest.TestCase):
         self.assertEqual(q["params"], {"static": {}, "cycle": {}})
 
 
+class ImportedLaunchMacros(unittest.TestCase):
+    """Importing a profile that starts programs is flagged so the window can ask first."""
+
+    def test_lists_launch_targets(self):
+        p = {"macros": {"M1": {"type": "launch", "target": "calc.exe"}},
+             "macros2": {"M2": {"type": "launch", "target": "notepad.exe"}}}
+        self.assertEqual(SV.launch_targets(p), ["calc.exe", "notepad.exe"])
+
+    def test_plain_profile_has_none(self):
+        self.assertEqual(SV.launch_targets({"effect": "static"}), [])
+
+
 class UnpluggedDevice:
     """Stands in for anansi.Anansi with the keyboard unplugged."""
     connected = False
